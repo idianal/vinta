@@ -1,0 +1,21 @@
+= vinta
+Al Idian <al.idian@acm.org>
+:description: Move Salesforce data through a local SQL workspace
+
+`vinta` pulls Salesforce records into a local database and lets you change them with SQL.
+It can push them to a target org, writing the result of every row back to your table.
+It is meant for Salesforce developers doing data migrations and teams seeding sandboxes.
+
+== Scope
+
+`vinta` intentionally stays small, with only a few features that work well.
+Feature requests outside that scope are better served by a fork.
+
+== Status
+
+Not yet usable.
+The design is being written.
+
+== Name
+
+The name vinta comes from a small colorful boat indigenous to Mindanao.
