@@ -5,6 +5,7 @@ Al Idian <al.idian@acm.org>
 `vinta` pulls Salesforce records into a local database and lets you change them with SQL.
 It can push them to a target org, writing the result of every row back to your table.
 It is meant for Salesforce developers doing data migrations and teams seeding sandboxes.
+The name vinta comes from a small colorful boat indigenous to Mindanao.
 
 == Scope
 
@@ -16,6 +17,108 @@ Feature requests outside that scope are better served by a fork.
 Not yet usable.
 The design is being written.
 
-== Name
+== Requirements
 
-The name vinta comes from a small colorful boat indigenous to Mindanao.
+* Salesforce CLI 2.136 or later
+* .NET 10 SDK
+* Optional: DuckDB CLI
+
+== Development
+
+Changing `vinta` needs the .NET 10 SDK.
+The Salesforce CLI and a scratch org are needed only for the manual check before a release.
+
+=== Toolbox container
+
+These steps set up a named `idianal/toolbox` container (Debian 13) with every requirement.
+On another Debian 13 machine, skip the first step.
+Other systems need the same tools, installed their own way.
+
+[source,bash]
+----
+# Start a named container.
+# Port 1717 receives Salesforce logins.
+docker run \
+    --name vinta \
+    -it \
+    -p 127.0.0.1:1717:1718 \
+    -v "$(pwd)":/home/idianal/vinta \
+    idianal/toolbox
+
+# Return to it later
+docker start -ai vinta
+----
+
+Inside the container:
+
+[source,bash]
+----
+# System packages
+sudo apt update
+sudo apt install -y \
+    ca-certificates libicu76 libssl3t64 zlib1g \
+    tzdata libatomic1 xz-utils socat
+
+# .NET 10 SDK, in ~/.dotnet
+curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+bash /tmp/dotnet-install.sh --channel 10.0
+
+# Salesforce CLI, in ~/.local/sf
+mkdir -p ~/.local/sf
+curl -fsSL "https://developer.salesforce.com/media/salesforce-cli/sf/channels/stable/sf-linux-$(dpkg --print-architecture | sed s/amd64/x64/).tar.xz" \
+    | tar -xJ -C ~/.local/sf --strip-components 1
+
+# DuckDB CLI, in ~/.local/bin
+mkdir -p ~/.local/bin
+curl -fsSL "https://github.com/duckdb/duckdb/releases/latest/download/duckdb-cli-linux-$(dpkg --print-architecture).tar.gz" \
+    | tar -xz -C ~/.local/bin
+
+# PATH and settings
+cat >> ~/.bash_env.local <<'EOF'
+export DOTNET_ROOT="$HOME/.dotnet"
+export PATH="$DOTNET_ROOT:$DOTNET_ROOT/tools:$HOME/.local/sf/bin:$HOME/.local/bin:$PATH"
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export SF_DISABLE_TELEMETRY=true
+EOF
+----
+
+=== Logging in to an org from the container
+
+`sf org login web` needs a browser, which the container does not have.
+A stand-in prints the login URL instead.
+Then a relay passes the browser's answer back to the Salesforce CLI.
+
+To set them up:
+
+[source,bash]
+----
+# Prints the login URL on the terminal
+cat > ~/.local/bin/print-url <<'EOF'
+#!/bin/sh
+printf "\nOpen this URL in your browser:\n%s\n\n" "$1" > "${LOGIN_TTY:-/dev/null}"
+EOF
+chmod +x ~/.local/bin/print-url
+
+# Relays port 1718 (published as 1717 on the host) to sf on port 1717
+cat >> ~/.bashrc.local <<'EOF'
+sf-login() {
+    socat TCP-LISTEN:1718,fork,reuseaddr TCP6:[::1]:1717 2>/dev/null &
+    local relay=$!
+    disown "$relay"
+    BROWSER="$HOME/.local/bin/print-url" LOGIN_TTY="$(tty)" sf org login web "$@"
+    local status=$?
+    kill "$relay" 2>/dev/null
+    return "$status"
+}
+EOF
+----
+
+Then, in a new shell, log in and open the printed URL in a browser on the host:
+
+[source,bash]
+----
+sf-login --alias uat --instance-url https://test.salesforce.com
+----
+
+The Salesforce CLI keeps the login in the container.
+This is needed again only when the login expires.
