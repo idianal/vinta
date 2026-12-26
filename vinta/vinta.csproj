@@ -2,9 +2,6 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <RootNamespace>Vinta</RootNamespace>
   </PropertyGroup>
 
@@ -12,6 +9,13 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>vinta</ToolCommandName>
     <PackageId>vinta</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Al Idian</Authors>
+    <Description>Move Salesforce data through a local SQL workspace</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/idianal/vinta</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/idianal/vinta</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 
 </Project>
