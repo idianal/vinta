@@ -39,6 +39,8 @@ internal static class PushCommand
 
         command.SetAction(result =>
         {
+            using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
+
             // Not implemented yet: report what would happen.
             var verb = result.GetValue(dryRun) ? "Would validate" : "Would push";
             var target = $"{result.GetValue(sobject)} in {result.GetValue(org)}";

@@ -27,6 +27,8 @@ internal static class PullCommand
 
         command.SetAction(result =>
         {
+            using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
+
             // Not implemented yet: report what would happen.
             var names = string.Join(", ", result.GetValue(objects)!);
             Console.WriteLine($"Would pull {names} from {result.GetValue(org)}");
