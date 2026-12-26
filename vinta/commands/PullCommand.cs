@@ -1,0 +1,44 @@
+using System.CommandLine;
+
+namespace Vinta.Commands;
+
+/// <summary>vinta pull: copies Salesforce records into the workspace.</summary>
+internal static class PullCommand
+{
+    public static Command Create()
+    {
+        var objects = new Argument<string[]>("objects")
+        {
+            Description = "Salesforce objects to pull, such as Account Contact",
+            Arity = ArgumentArity.OneOrMore,
+        };
+
+        var org = CommonOptions.Org();
+
+        var where = new Option<string>("--where")
+        {
+            Description = "SOQL condition that limits the records pulled",
+        };
+
+        var command = new Command("pull", "Pull Salesforce records into the workspace")
+        {
+            objects, org, where,
+        };
+
+        command.SetAction(result =>
+        {
+            // Not implemented yet: report what would happen.
+            var names = string.Join(", ", result.GetValue(objects)!);
+            Console.WriteLine($"Would pull {names} from {result.GetValue(org)}");
+
+            if (result.GetValue(where) is { } condition)
+            {
+                Console.WriteLine($"  where: {condition}");
+            }
+
+            return 0;
+        });
+
+        return command;
+    }
+}

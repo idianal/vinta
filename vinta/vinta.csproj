@@ -10,6 +10,7 @@
     <ToolCommandName>vinta</ToolCommandName>
     <PackageId>vinta</PackageId>
     <Version>0.1.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>Al Idian</Authors>
     <Description>Move Salesforce data through a local SQL workspace</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -17,5 +18,9 @@
     <RepositoryUrl>https://github.com/idianal/vinta</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" Version="3.0.1" />
+  </ItemGroup>
 
 </Project>

@@ -4,7 +4,8 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>Vinta.Tests</RootNamespace>
     <IsPackable>false</IsPackable>
-    <TestingPlatformCommandLineArguments>--results-directory $(MSBuildThisFileDirectory)../results</TestingPlatformCommandLineArguments>
+    <ResultsArgs>--results-directory $(MSBuildThisFileDirectory)../results</ResultsArgs>
+    <TestingPlatformCommandLineArguments>$(ResultsArgs)</TestingPlatformCommandLineArguments>
   </PropertyGroup>
 
   <ItemGroup>
