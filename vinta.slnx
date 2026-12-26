@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="vinta/vinta.csproj" />
+  <Project Path="vinta.tests/vinta.tests.csproj" />
+</Solution>
