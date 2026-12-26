@@ -27,11 +27,12 @@ internal static class PullCommand
 
         command.SetAction(result =>
         {
+            var session = SalesforceCli.Connect(result.GetValue(org)!);
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
 
             // Not implemented yet: report what would happen.
             var names = string.Join(", ", result.GetValue(objects)!);
-            Console.WriteLine($"Would pull {names} from {result.GetValue(org)}");
+            Console.WriteLine($"Would pull {names} from {session}");
 
             if (result.GetValue(where) is { } condition)
             {

@@ -39,12 +39,13 @@ internal static class PushCommand
 
         command.SetAction(result =>
         {
+            var session = SalesforceCli.Connect(result.GetValue(org)!);
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
 
             // Not implemented yet: report what would happen.
             var verb = result.GetValue(dryRun) ? "Would validate" : "Would push";
-            var target = $"{result.GetValue(sobject)} in {result.GetValue(org)}";
-            Console.WriteLine($"{verb} {result.GetValue(table)} to {target}");
+            var destination = $"{result.GetValue(sobject)} in {session}";
+            Console.WriteLine($"{verb} {result.GetValue(table)} to {destination}");
             Console.WriteLine($"  operation: {result.GetValue(operation)}");
 
             return 0;
