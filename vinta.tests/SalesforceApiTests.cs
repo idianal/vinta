@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 
 namespace Vinta.Tests;
@@ -128,6 +129,53 @@ public sealed class SalesforceApiTests
         Assert.Empty(await records.ToListAsync(cancellation));
     }
 
+    [Fact]
+    public async Task Describe_ExplainsAFailedConnection()
+    {
+        var error = await DescribeFailure(
+            (_, _) => throw new HttpRequestException("Connection refused"));
+
+        Assert.Equal(
+            "Could not reach https://example.my.salesforce.com: Connection refused",
+            error.Message);
+    }
+
+    [Fact]
+    public async Task Describe_ExplainsAConnectionDroppedWhileReading()
+    {
+        var error = await DescribeFailure((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new DroppingContent() }));
+
+        Assert.StartsWith("Could not reach https://example.my.salesforce.com", error.Message);
+    }
+
+    [Fact]
+    public async Task Describe_ExplainsATimeout()
+    {
+        // HttpClient reports its own timeout as a cancellation the caller did not ask for.
+        var error = await DescribeFailure((_, _) => throw new TaskCanceledException());
+
+        Assert.Equal(
+            "Salesforce did not answer within 100 seconds. Run the command again.",
+            error.Message);
+    }
+
+    [Fact]
+    public async Task Describe_LeavesCtrlCToTheCaller()
+    {
+        using var stop = new CancellationTokenSource();
+        var handler = new DelegateHandler(async (_, cancellation) =>
+        {
+            await stop.CancelAsync();
+            await Task.Delay(Timeout.Infinite, cancellation);
+            throw new UnreachableException();
+        });
+        using var api = new SalesforceApi(Session, handler);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => api.DescribeAsync("Account", stop.Token));
+    }
+
     [Theory]
     [InlineData("""[{ "errorCode": "X", "message": "One\n\ttwo" }]""", "X: One two")]
     [InlineData("<html>Bad gateway</html>", "no details given")]
@@ -136,6 +184,40 @@ public sealed class SalesforceApiTests
     public void ErrorText_MakesOneLine(string body, string expected)
     {
         Assert.Equal(expected, SalesforceApi.ErrorText(body));
+    }
+
+    private static async Task<VintaException> DescribeFailure(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
+    {
+        using var api = new SalesforceApi(Session, new DelegateHandler(send));
+
+        return await Assert.ThrowsAsync<VintaException>(
+            () => api.DescribeAsync("Account", TestContext.Current.CancellationToken));
+    }
+
+    // Answers each request by running the given code.
+    private sealed class DelegateHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) => send(request, cancellationToken);
+    }
+
+    // A reply whose connection drops before the body is read.
+    private sealed class DroppingContent : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(
+            Stream stream,
+            TransportContext? context) =>
+            throw new IOException("Connection reset by peer");
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
     }
 
     // Answers requests with the given replies in turn and remembers what was sent.

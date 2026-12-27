@@ -90,37 +90,43 @@ internal sealed class SalesforceApi : IDisposable
         string? notFound,
         CancellationToken cancellation)
     {
-        HttpResponseMessage response;
+        HttpStatusCode status;
+        string body;
 
+        // Sending and reading are one step: the connection can drop during either.
         try
         {
-            response = await http.GetAsync(path, cancellation);
+            using var response = await http.GetAsync(path, cancellation);
+            status = response.StatusCode;
+            body = await response.Content.ReadAsStringAsync(cancellation);
         }
-        catch (HttpRequestException e)
+        catch (Exception e) when (e is HttpRequestException or IOException)
         {
             throw new VintaException($"Could not reach {session.InstanceUrl}: {e.Message}");
         }
-
-        using (response)
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
-            var body = await response.Content.ReadAsStringAsync(cancellation);
-
-            if (response.IsSuccessStatusCode)
-            {
-                return body;
-            }
-
-            throw response.StatusCode switch
-            {
-                HttpStatusCode.NotFound when notFound is not null => new VintaException(notFound),
-                HttpStatusCode.Unauthorized => new VintaException(
-                    $"Salesforce rejected the session for {session}. Run the command again. " +
-                    $"If that fails too, log in again with: sf org login web --alias " +
-                    session.Alias),
-                var status => new VintaException(
-                    $"Salesforce answered {(int)status} {status}: {ErrorText(body)}"),
-            };
+            // Not Ctrl-C, which cancels the caller's token, so HttpClient's timeout ran out.
+            var seconds = http.Timeout.TotalSeconds;
+            throw new VintaException(
+                $"Salesforce did not answer within {seconds:N0} seconds. Run the command again.");
         }
+
+        if ((int)status is >= 200 and < 300)
+        {
+            return body;
+        }
+
+        throw status switch
+        {
+            HttpStatusCode.NotFound when notFound is not null => new VintaException(notFound),
+            HttpStatusCode.Unauthorized => new VintaException(
+                $"Salesforce rejected the session for {session}. Run the command again. " +
+                $"If that fails too, log in again with: sf org login web --alias " +
+                session.Alias),
+            _ => new VintaException(
+                $"Salesforce answered {(int)status} {status}: {ErrorText(body)}"),
+        };
     }
 
     private sealed record QueryPage(
