@@ -31,6 +31,8 @@ internal static class PullCommand
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
             using var api = new SalesforceApi(session);
 
+            var condition = result.GetValue(where);
+
             foreach (var name in result.GetValue(objects)!)
             {
                 var info = await api.DescribeAsync(name, cancellation);
@@ -40,14 +42,17 @@ internal static class PullCommand
                     throw new VintaException($"{info.Name} cannot be queried.");
                 }
 
-                // Not implemented yet: report what would happen.
-                var count = info.PullFields.Count();
-                Console.WriteLine($"Would pull {count} fields of {info.Name} from {session}");
-            }
+                var records = 0;
 
-            if (result.GetValue(where) is { } condition)
-            {
-                Console.WriteLine($"  where: {condition}");
+                await foreach (var _ in api.QueryAsync(info.PullQuery(condition), cancellation))
+                {
+                    records++;
+                }
+
+                // Not implemented yet: report what would happen.
+                var fields = info.PullFields.Count();
+                Console.WriteLine(
+                    $"Would write {records} {info.Name} records ({fields} fields) from {session}");
             }
 
             return 0;

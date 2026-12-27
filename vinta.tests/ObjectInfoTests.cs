@@ -38,6 +38,22 @@ public sealed class ObjectInfoTests
         Assert.Equal(["Id", "Name", "BillingCity", "AnnualRevenue"], names);
     }
 
+    [Fact]
+    public void PullQuery_SelectsThePullFields()
+    {
+        var soql = ObjectInfo.Read(Account).PullQuery(where: null);
+
+        Assert.Equal("SELECT Id, Name, BillingCity, AnnualRevenue FROM Account", soql);
+    }
+
+    [Fact]
+    public void PullQuery_AddsTheCondition()
+    {
+        var soql = ObjectInfo.Read(Account).PullQuery("Name LIKE 'A%'");
+
+        Assert.EndsWith("FROM Account WHERE Name LIKE 'A%'", soql);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("[]")]

@@ -16,6 +16,14 @@ internal sealed record ObjectInfo(
     public IEnumerable<FieldInfo> PullFields =>
         Fields.Where(f => !SkippedTypes.Contains(f.Type));
 
+    /// <summary>The SOQL of a pull, limited by an optional condition.</summary>
+    public string PullQuery(string? where)
+    {
+        var soql = $"SELECT {string.Join(", ", PullFields.Select(f => f.Name))} FROM {Name}";
+
+        return where is null ? soql : $"{soql} WHERE {where}";
+    }
+
     /// <summary>Reads the JSON of /sobjects/{name}/describe.</summary>
     public static ObjectInfo Read(string json)
     {

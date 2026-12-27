@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -34,6 +35,29 @@ internal sealed class SalesforceApi : IDisposable
         return ObjectInfo.Read(await GetAsync(path, notFound, cancellation));
     }
 
+    /// <summary>Runs a SOQL query and returns its records, reading one page at a time.</summary>
+    public async IAsyncEnumerable<JsonObject> QueryAsync(
+        string soql,
+        [EnumeratorCancellation] CancellationToken cancellation)
+    {
+        string? next = $"query?q={Uri.EscapeDataString(soql)}";
+
+        while (next is not null)
+        {
+            var body = await GetAsync(next, notFound: null, cancellation);
+            var page = JsonSerializer.Deserialize<QueryPage>(body, JsonSerializerOptions.Web)
+                ?? throw new VintaException("Could not read Salesforce's query reply.");
+
+            foreach (var record in page.Records)
+            {
+                yield return record;
+            }
+
+            // A path such as /services/data/v66.0/query/01g...-2000, or none on the last page.
+            next = page.NextRecordsUrl;
+        }
+    }
+
     public void Dispose() => http.Dispose();
 
     /// <summary>Turns Salesforce's error reply into one line: "CODE: message".</summary>
@@ -57,7 +81,7 @@ internal sealed class SalesforceApi : IDisposable
 
     private async Task<string> GetAsync(
         string path,
-        string notFound,
+        string? notFound,
         CancellationToken cancellation)
     {
         HttpResponseMessage response;
@@ -82,7 +106,7 @@ internal sealed class SalesforceApi : IDisposable
 
             throw response.StatusCode switch
             {
-                HttpStatusCode.NotFound => new VintaException(notFound),
+                HttpStatusCode.NotFound when notFound is not null => new VintaException(notFound),
                 HttpStatusCode.Unauthorized => new VintaException(
                     $"Salesforce rejected the session for {session}. Run the command again. " +
                     $"If that fails too, log in again with: sf org login web --alias " +
@@ -92,4 +116,6 @@ internal sealed class SalesforceApi : IDisposable
             };
         }
     }
+
+    private sealed record QueryPage(List<JsonObject> Records, string? NextRecordsUrl);
 }

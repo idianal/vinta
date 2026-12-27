@@ -18,7 +18,7 @@ public sealed class SalesforceApiTests
         Assert.Equal("Account", info.Name);
         Assert.Equal(
             "https://example.my.salesforce.com/services/data/v66.0/sobjects/Account/describe",
-            handler.Uri);
+            Assert.Single(handler.Uris));
         Assert.Equal("Bearer 00D!fake", handler.Authorization);
     }
 
@@ -68,6 +68,63 @@ public sealed class SalesforceApiTests
             error.Message);
     }
 
+    [Fact]
+    public async Task Query_ReadsEveryPage()
+    {
+        var handler = new FakeHandler(HttpStatusCode.OK, """
+            {
+              "totalSize": 3,
+              "done": false,
+              "nextRecordsUrl": "/services/data/v66.0/query/01g000000000001-2000",
+              "records": [
+                { "attributes": { "type": "Account" }, "Id": "001000000000001AAA" },
+                { "attributes": { "type": "Account" }, "Id": "001000000000002AAA" }
+              ]
+            }
+            """, """
+            {
+              "totalSize": 3,
+              "done": true,
+              "records": [
+                { "attributes": { "type": "Account" }, "Id": "001000000000003AAA" }
+              ]
+            }
+            """);
+        using var api = new SalesforceApi(Session, handler);
+
+        var ids = new List<string?>();
+
+        await foreach (var record in api.QueryAsync(
+            "SELECT Id FROM Account", TestContext.Current.CancellationToken))
+        {
+            ids.Add((string?)record["Id"]);
+        }
+
+        Assert.Equal(["001000000000001AAA", "001000000000002AAA", "001000000000003AAA"], ids);
+        Assert.Equal(
+            [
+                "https://example.my.salesforce.com/services/data/v66.0/query" +
+                    "?q=SELECT%20Id%20FROM%20Account",
+                "https://example.my.salesforce.com/services/data/v66.0/query" +
+                    "/01g000000000001-2000",
+            ],
+            handler.Uris);
+    }
+
+    [Fact]
+    public async Task Query_ReadsAnEmptyResult()
+    {
+        var handler = new FakeHandler(HttpStatusCode.OK, """
+            { "totalSize": 0, "done": true, "records": [] }
+            """);
+        using var api = new SalesforceApi(Session, handler);
+
+        var cancellation = TestContext.Current.CancellationToken;
+        var records = api.QueryAsync("SELECT Id FROM Account", cancellation);
+
+        Assert.Empty(await records.ToListAsync(cancellation));
+    }
+
     [Theory]
     [InlineData("""[{ "errorCode": "X", "message": "One\n\ttwo" }]""", "X: One two")]
     [InlineData("<html>Bad gateway</html>", "no details given")]
@@ -78,10 +135,11 @@ public sealed class SalesforceApiTests
         Assert.Equal(expected, SalesforceApi.ErrorText(body));
     }
 
-    // Answers every request with the same reply and remembers what was sent.
-    private sealed class FakeHandler(HttpStatusCode status, string body) : HttpMessageHandler
+    // Answers requests with the given replies in turn and remembers what was sent.
+    private sealed class FakeHandler(HttpStatusCode status, params string[] bodies)
+        : HttpMessageHandler
     {
-        public string? Uri { get; private set; }
+        public List<string> Uris { get; } = [];
 
         public string? Authorization { get; private set; }
 
@@ -89,12 +147,12 @@ public sealed class SalesforceApiTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            Uri = request.RequestUri?.ToString();
+            Uris.Add(request.RequestUri!.AbsoluteUri);
             Authorization = request.Headers.Authorization?.ToString();
 
             return Task.FromResult(new HttpResponseMessage(status)
             {
-                Content = new StringContent(body),
+                Content = new StringContent(bodies[Uris.Count - 1]),
             });
         }
     }
