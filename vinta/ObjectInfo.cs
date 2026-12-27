@@ -44,5 +44,3 @@ internal sealed record ObjectInfo(
         throw new VintaException("Could not read Salesforce's describe reply.");
     }
 }
-
-internal sealed record FieldInfo(string Name, string Type);

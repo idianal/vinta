@@ -42,17 +42,25 @@ internal static class PullCommand
                     throw new VintaException($"{info.Name} cannot be queried.");
                 }
 
+                var fields = info.PullFields.ToList();
                 var records = 0;
 
-                await foreach (var _ in api.QueryAsync(info.PullQuery(condition), cancellation))
+                var query = info.PullQuery(condition);
+
+                await foreach (var record in api.QueryAsync(query, cancellation))
                 {
+                    // Not implemented yet: convert the values, but do not write them.
+                    foreach (var field in fields)
+                    {
+                        field.ToValue(record[field.Name]);
+                    }
+
                     records++;
                 }
 
-                // Not implemented yet: report what would happen.
-                var fields = info.PullFields.Count();
                 Console.WriteLine(
-                    $"Would write {records} {info.Name} records ({fields} fields) from {session}");
+                    $"Would write {records} {info.Name} records ({fields.Count} fields) " +
+                    $"from {session}");
             }
 
             return 0;

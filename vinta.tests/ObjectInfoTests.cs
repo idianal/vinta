@@ -14,7 +14,7 @@ public sealed class ObjectInfoTests
             { "name": "BillingAddress", "type": "address", "compoundFieldName": null },
             { "name": "Location__c", "type": "location", "compoundFieldName": null },
             { "name": "Logo__c", "type": "base64", "compoundFieldName": null },
-            { "name": "AnnualRevenue", "type": "currency", "compoundFieldName": null }
+            { "name": "AnnualRevenue", "type": "currency", "precision": 18, "scale": 2 }
           ]
         }
         """;
@@ -27,7 +27,7 @@ public sealed class ObjectInfoTests
         Assert.Equal("Account", info.Name);
         Assert.True(info.Queryable);
         Assert.Equal(7, info.Fields.Count);
-        Assert.Equal(new FieldInfo("AnnualRevenue", "currency"), info.Fields[6]);
+        Assert.Equal(new FieldInfo("AnnualRevenue", "currency", 18, 2), info.Fields[6]);
     }
 
     [Fact]
