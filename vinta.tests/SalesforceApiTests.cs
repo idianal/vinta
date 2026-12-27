@@ -94,13 +94,16 @@ public sealed class SalesforceApiTests
 
         var ids = new List<string?>();
 
+        var total = 0;
+
         await foreach (var record in api.QueryAsync(
-            "SELECT Id FROM Account", TestContext.Current.CancellationToken))
+            "SELECT Id FROM Account", size => total = size, TestContext.Current.CancellationToken))
         {
             ids.Add((string?)record["Id"]);
         }
 
         Assert.Equal(["001000000000001AAA", "001000000000002AAA", "001000000000003AAA"], ids);
+        Assert.Equal(3, total);
         Assert.Equal(
             [
                 "https://example.my.salesforce.com/services/data/v66.0/query" +
@@ -120,7 +123,7 @@ public sealed class SalesforceApiTests
         using var api = new SalesforceApi(Session, handler);
 
         var cancellation = TestContext.Current.CancellationToken;
-        var records = api.QueryAsync("SELECT Id FROM Account", cancellation);
+        var records = api.QueryAsync("SELECT Id FROM Account", total: null, cancellation);
 
         Assert.Empty(await records.ToListAsync(cancellation));
     }

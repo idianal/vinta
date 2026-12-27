@@ -10,10 +10,11 @@ namespace Vinta;
 internal static class SalesforceCli
 {
     /// <summary>Runs sf for an alias. Throws a VintaException the user can act on.</summary>
-    public static Session Connect(string alias)
+    public static Session Connect(string alias, CancellationToken cancellation = default)
     {
-        var display = Run("org", "display", "--json", "--target-org", alias);
-        var token = Run("org", "auth", "show-access-token", "--json", "--target-org", alias);
+        var display = Run(cancellation, "org", "display", "--json", "--target-org", alias);
+        var token = Run(
+            cancellation, "org", "auth", "show-access-token", "--json", "--target-org", alias);
 
         return ReadSession(alias, display, token);
     }
@@ -86,7 +87,7 @@ internal static class SalesforceCli
         "Is it version 2.136 or later?");
 
     // Returns standard output, where sf writes its JSON on success and failure alike.
-    private static string Run(params string[] arguments)
+    private static string Run(CancellationToken cancellation, params string[] arguments)
     {
         var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "sf.cmd" : "sf")
         {
@@ -119,6 +120,9 @@ internal static class SalesforceCli
             var output = process.StandardOutput.ReadToEnd();
             process.WaitForExit();
             error.Wait();
+
+            // Ctrl-C reaches sf too, which then stops halfway through its reply.
+            cancellation.ThrowIfCancellationRequested();
 
             return output;
         }

@@ -51,6 +51,111 @@ public sealed class WorkspaceTests : IDisposable
         Assert.Equal(2L, InsertJob(second));
     }
 
+    private static readonly (string, string)[] Columns =
+    [
+        ("Id", "VARCHAR"),
+        ("IsActive", "BOOLEAN"),
+        ("Employees", "INTEGER"),
+        ("Big", "BIGINT"),
+        ("Revenue", "DECIMAL(18, 2)"),
+        ("Ratio", "DOUBLE"),
+        ("Founded", "DATE"),
+        ("Opens", "TIME"),
+        ("CreatedDate", "TIMESTAMPTZ"),
+    ];
+
+    [Fact]
+    public async Task ReplaceTable_StoresEveryType()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+
+        object?[] row =
+        [
+            "001000000000001AAA", true, 42, 9_000_000_000L, 1234567890123.45m, 0.5,
+            new DateOnly(2026, 12, 17), new TimeOnly(8, 30, 15, 250),
+            new DateTimeOffset(2026, 12, 17, 2, 10, 29, TimeSpan.Zero),
+        ];
+
+        var count = await workspace.ReplaceTableAsync(
+            "raw", "Account", Columns, Rows(row), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1L, count);
+        Assert.Equal(1L, Scalar(workspace, """
+            SELECT count(*) FROM raw.Account
+            WHERE Id = '001000000000001AAA' AND IsActive AND Employees = 42
+              AND Big = 9000000000 AND Revenue = 1234567890123.45 AND Ratio = 0.5
+              AND Founded = DATE '2026-12-17' AND Opens = TIME '08:30:15.25'
+              AND CreatedDate = TIMESTAMPTZ '2026-12-17 02:10:29+00'
+            """));
+    }
+
+    [Fact]
+    public async Task ReplaceTable_StoresNulls()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+        var row = new object?[Columns.Length];
+
+        await workspace.ReplaceTableAsync(
+            "raw", "Account", Columns, Rows(row), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1L, Scalar(workspace,
+            "SELECT count(*) FROM raw.Account WHERE Id IS NULL AND CreatedDate IS NULL"));
+    }
+
+    [Fact]
+    public async Task ReplaceTable_ReplacesThePreviousRows()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+
+        await Replace(workspace, Rows(["a"], ["b"]));
+        await Replace(workspace, Rows(["c"]));
+
+        Assert.Equal("c", Scalar(workspace, "SELECT string_agg(Id) FROM raw.Account"));
+    }
+
+    [Fact]
+    public async Task ReplaceTable_KeepsThePreviousTableWhenReadingFails()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+        await Replace(workspace, Rows(["a"], ["b"]));
+
+        await Assert.ThrowsAsync<IOException>(() => Replace(workspace, Failing()));
+
+        Assert.Equal("a,b",
+            Scalar(workspace, "SELECT string_agg(Id ORDER BY Id) FROM raw.Account"));
+    }
+
+    [Fact]
+    public async Task ReplaceTable_KeepsThePreviousTableWhenCancelled()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+        await Replace(workspace, Rows(["a"], ["b"]));
+
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            workspace.ReplaceTableAsync(
+                "raw", "Account", [("Id", "VARCHAR")], Rows(["c"]), cancellation.Token));
+
+        Assert.Equal(2L, Scalar(workspace, "SELECT count(*) FROM raw.Account"));
+    }
+
+    private static Task<long> Replace(Workspace workspace, IAsyncEnumerable<object?[]> rows) =>
+        workspace.ReplaceTableAsync(
+            "raw", "Account", [("Id", "VARCHAR")], rows, TestContext.Current.CancellationToken);
+
+    private static IAsyncEnumerable<object?[]> Rows(params object?[][] rows) =>
+        rows.ToAsyncEnumerable();
+
+    // One row, then the connection drops.
+    private static async IAsyncEnumerable<object?[]> Failing()
+    {
+        yield return ["c"];
+        await Task.Yield();
+        throw new IOException("Connection reset");
+    }
+
     // Inserts a job with only the required columns and returns its job_id.
     private static object? InsertJob(Workspace workspace) => Scalar(workspace, """
         INSERT INTO meta.jobs

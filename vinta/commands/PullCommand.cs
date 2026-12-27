@@ -27,7 +27,7 @@ internal static class PullCommand
 
         command.SetAction(async (result, cancellation) =>
         {
-            var session = SalesforceCli.Connect(result.GetValue(org)!);
+            var session = SalesforceCli.Connect(result.GetValue(org)!, cancellation);
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
             using var api = new SalesforceApi(session);
 
@@ -43,29 +43,50 @@ internal static class PullCommand
                 }
 
                 var fields = info.PullFields.ToList();
-                var records = 0;
+                var columns = fields.Select(f => (f.Name, f.ColumnType)).ToList();
+                var total = 0;
+                var read = 0;
 
                 var query = info.PullQuery(condition);
 
-                await foreach (var record in api.QueryAsync(query, cancellation))
-                {
-                    // Not implemented yet: convert the values, but do not write them.
-                    foreach (var field in fields)
+                var rows = api.QueryAsync(query, size => total = size, cancellation)
+                    .Select(record =>
                     {
-                        field.ToValue(record[field.Name]);
-                    }
+                        if (++read % 1000 == 0)
+                        {
+                            ShowProgress($"Pulling {info.Name}: {read:N0} of {total:N0}");
+                        }
 
-                    records++;
+                        return fields.Select(f => f.ToValue(record[f.Name])).ToArray();
+                    });
+
+                long count;
+
+                try
+                {
+                    count = await workspace.ReplaceTableAsync(
+                        "raw", info.Name, columns, rows, cancellation);
+                }
+                finally
+                {
+                    ShowProgress("");
                 }
 
-                Console.WriteLine(
-                    $"Would write {records} {info.Name} records ({fields.Count} fields) " +
-                    $"from {session}");
+                Console.WriteLine($"Pulled {count:N0} {info.Name} records into raw.{info.Name}");
             }
 
             return 0;
         });
 
         return command;
+    }
+
+    // Rewrites the last line of a terminal; an empty text clears it. Logs and files get nothing.
+    private static void ShowProgress(string text)
+    {
+        if (!Console.IsErrorRedirected)
+        {
+            Console.Error.Write($"\r\e[K{text}");
+        }
     }
 }

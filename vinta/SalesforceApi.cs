@@ -35,9 +35,13 @@ internal sealed class SalesforceApi : IDisposable
         return ObjectInfo.Read(await GetAsync(path, notFound, cancellation));
     }
 
-    /// <summary>Runs a SOQL query and returns its records, reading one page at a time.</summary>
+    /// <summary>
+    /// Runs a SOQL query and returns its records, reading one page at a time. Calls total with
+    /// the number of records the query finds, once the first page is in.
+    /// </summary>
     public async IAsyncEnumerable<JsonObject> QueryAsync(
         string soql,
+        Action<int>? total,
         [EnumeratorCancellation] CancellationToken cancellation)
     {
         string? next = $"query?q={Uri.EscapeDataString(soql)}";
@@ -47,6 +51,8 @@ internal sealed class SalesforceApi : IDisposable
             var body = await GetAsync(next, notFound: null, cancellation);
             var page = JsonSerializer.Deserialize<QueryPage>(body, JsonSerializerOptions.Web)
                 ?? throw new VintaException("Could not read Salesforce's query reply.");
+
+            total?.Invoke(page.TotalSize);
 
             foreach (var record in page.Records)
             {
@@ -117,5 +123,8 @@ internal sealed class SalesforceApi : IDisposable
         }
     }
 
-    private sealed record QueryPage(List<JsonObject> Records, string? NextRecordsUrl);
+    private sealed record QueryPage(
+        int TotalSize,
+        List<JsonObject> Records,
+        string? NextRecordsUrl);
 }

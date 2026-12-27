@@ -68,7 +68,77 @@ internal sealed class Workspace : IDisposable
         return new Workspace(connection);
     }
 
+    /// <summary>
+    /// Replaces a table with the given rows in one transaction. If anything fails, including
+    /// cancellation, the previous table stays as it was.
+    /// </summary>
+    public async Task<long> ReplaceTableAsync(
+        string schema,
+        string table,
+        IReadOnlyList<(string Name, string Type)> columns,
+        IAsyncEnumerable<object?[]> rows,
+        CancellationToken cancellation)
+    {
+        var name = $"{Quote(schema)}.{Quote(table)}";
+        var definitions = string.Join(", ", columns.Select(c => $"{Quote(c.Name)} {c.Type}"));
+
+        using var transaction = Connection.BeginTransaction();
+        Execute($"DROP TABLE IF EXISTS {name}");
+        Execute($"CREATE TABLE {name} ({definitions})");
+
+        long count = 0;
+
+        using (var appender = Connection.CreateAppender(schema, table))
+        {
+            await foreach (var values in rows.WithCancellation(cancellation))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var row = appender.CreateRow();
+
+                foreach (var value in values)
+                {
+                    Append(row, value);
+                }
+
+                row.EndRow();
+                count++;
+            }
+        }
+
+        transaction.Commit();
+
+        return count;
+    }
+
     public void Dispose() => Connection.Dispose();
+
+    private void Execute(string sql)
+    {
+        using var command = Connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private static string Quote(string identifier) => $"\"{identifier.Replace("\"", "\"\"")}\"";
+
+    // The appender has one method per type, so pick it by the value's type.
+    private static void Append(IDuckDBAppenderRow row, object? value)
+    {
+        _ = value switch
+        {
+            null => row.AppendNullValue(),
+            string v => row.AppendValue(v),
+            bool v => row.AppendValue(v),
+            int v => row.AppendValue(v),
+            long v => row.AppendValue(v),
+            decimal v => row.AppendValue(v),
+            double v => row.AppendValue(v),
+            DateOnly v => row.AppendValue(v),
+            TimeOnly v => row.AppendValue(v),
+            DateTimeOffset v => row.AppendValue(v),
+            _ => throw new ArgumentException($"Cannot store a {value.GetType()}.", nameof(value)),
+        };
+    }
 
     // DuckDB names the other process: "Conflicting lock is held in /usr/bin/duckdb (PID 4574)".
     private static string LockHolder(string message)
