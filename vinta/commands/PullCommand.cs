@@ -25,14 +25,25 @@ internal static class PullCommand
             objects, org, where,
         };
 
-        command.SetAction(result =>
+        command.SetAction(async (result, cancellation) =>
         {
             var session = SalesforceCli.Connect(result.GetValue(org)!);
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
+            using var api = new SalesforceApi(session);
 
-            // Not implemented yet: report what would happen.
-            var names = string.Join(", ", result.GetValue(objects)!);
-            Console.WriteLine($"Would pull {names} from {session}");
+            foreach (var name in result.GetValue(objects)!)
+            {
+                var info = await api.DescribeAsync(name, cancellation);
+
+                if (!info.Queryable)
+                {
+                    throw new VintaException($"{info.Name} cannot be queried.");
+                }
+
+                // Not implemented yet: report what would happen.
+                var count = info.PullFields.Count();
+                Console.WriteLine($"Would pull {count} fields of {info.Name} from {session}");
+            }
 
             if (result.GetValue(where) is { } condition)
             {

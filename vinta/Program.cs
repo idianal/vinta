@@ -14,7 +14,7 @@ var configuration = new InvocationConfiguration { EnableDefaultExceptionHandler 
 
 try
 {
-    return root.Parse(args).Invoke(configuration);
+    return await root.Parse(args).InvokeAsync(configuration);
 }
 catch (VintaException e)
 {
