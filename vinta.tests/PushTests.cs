@@ -233,7 +233,7 @@ public sealed class PushTests : IDisposable
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => Run("insert", stopping, stop.Token));
+            () => RunUntil("insert", stopping, stop.Token));
 
         Assert.Equal([200], requestSizes);
         Assert.Equal(200L, Count("_vinta_status IN ('succeeded', 'failed')"));
@@ -301,8 +301,10 @@ public sealed class PushTests : IDisposable
         var error = Assert.Throws<VintaException>(
             () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert"));
 
-        Assert.StartsWith(
-            "load.contact_insert holds results of a push this workspace has no job for.",
+        Assert.Equal(
+            "load.contact_insert holds results of a push this workspace has no job for, so " +
+                "vinta cannot tell what they mean. Drop its _vinta_ columns to push its rows " +
+                "as new.",
             error.Message);
     }
 
@@ -320,7 +322,7 @@ public sealed class PushTests : IDisposable
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => Run("insert", stopping, stop.Token));
+            () => RunUntil("insert", stopping, stop.Token));
     }
 
     [Fact]
@@ -349,10 +351,14 @@ public sealed class PushTests : IDisposable
     }
 
     // Runs a push of load.contact_insert, as the command does, and gives its counts.
-    private async Task<(long Succeeded, long Failed)> Run(
+    private Task<(long Succeeded, long Failed)> Run(string operation, HttpMessageHandler handler) =>
+        RunUntil(operation, handler, TestContext.Current.CancellationToken);
+
+    // Runs a push that the given token can stop, as Ctrl-C does.
+    private async Task<(long Succeeded, long Failed)> RunUntil(
         string operation,
         HttpMessageHandler handler,
-        CancellationToken stop = default)
+        CancellationToken stop)
     {
         var load = LoadTable.Find(workspace, "load.contact_insert");
         using var api = new SalesforceApi(Session, handler);

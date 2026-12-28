@@ -27,15 +27,19 @@ internal static class Push
             throw new VintaException($"{load.Name} cannot be pushed to {info.Name}:{list}");
         }
 
-        if (load.EarlierPush(operation) is { } earlier)
+        switch (load.EarlierPush(operation))
         {
-            var before = earlier.JobId is { } jobId
-                ? $"was pushed with {earlier.Operation} before (job {jobId})"
-                : "holds results of a push this workspace has no job for";
+            case { JobId: { } jobId, Operation: var earlier }:
+                throw new VintaException(
+                    $"{load.Name} was pushed with {earlier} before (job {jobId}). A table " +
+                    $"serves one operation: {operation} from a separate table, such as " +
+                    $"load.{info.Name.ToLowerInvariant()}_{operation}.");
 
-            throw new VintaException(
-                $"{load.Name} {before}. A table serves one operation: {operation} from a " +
-                $"separate table, such as load.{info.Name.ToLowerInvariant()}_{operation}.");
+            case { }:
+                throw new VintaException(
+                    $"{load.Name} holds results of a push this workspace has no job for, so " +
+                    "vinta cannot tell what they mean. Drop its _vinta_ columns to push its " +
+                    "rows as new.");
         }
 
         var sending = load.CountWithStatus(LoadTable.Sending);

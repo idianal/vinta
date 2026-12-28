@@ -75,21 +75,6 @@ internal static class Validation
         return problems;
     }
 
-    /// <summary>
-    /// A table named for one operation, such as load.contact_update, must not be pushed with
-    /// another. Names without such an ending are not checked.
-    /// </summary>
-    public static string? CheckName(string table, string operation)
-    {
-        string[] operations = ["insert", "update", "delete"];
-        var named = operations.FirstOrDefault(
-            o => table.EndsWith($"_{o}", StringComparison.OrdinalIgnoreCase));
-
-        return named is not null && named != operation
-            ? $"{table} is named for {named}, but --op is {operation}."
-            : null;
-    }
-
     private static string Past(string operation) => operation switch
     {
         "insert" => "inserted",

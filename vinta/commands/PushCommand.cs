@@ -9,7 +9,7 @@ internal static class PushCommand
     {
         var table = new Argument<string>("table")
         {
-            Description = "Load table to push, such as load.Contact",
+            Description = "Load table to push, such as load.contact",
         };
 
         var sobject = new Option<string>("--object")
@@ -40,11 +40,6 @@ internal static class PushCommand
         command.SetAction(async (result, cancellation) =>
         {
             var op = result.GetValue(operation)!;
-
-            if (Validation.CheckName(result.GetValue(table)!, op) is { } mismatch)
-            {
-                throw new VintaException(mismatch);
-            }
 
             var session = SalesforceCli.Connect(result.GetValue(org)!, cancellation);
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
