@@ -41,7 +41,7 @@ internal sealed class LoadTable
     public IReadOnlyList<string> Columns { get; private set; }
 
     /// <summary>Whether an earlier push added the result columns.</summary>
-    public bool HasResults => Columns.Contains("_vinta_status", StringComparer.OrdinalIgnoreCase);
+    public bool HasResults => HasColumn("_vinta_status");
 
     /// <summary>Finds a table such as load.Contact; a name without a schema is in main.</summary>
     public static LoadTable Find(Workspace workspace, string name)
@@ -126,6 +126,25 @@ internal sealed class LoadTable
         command.ExecuteNonQuery();
     }
 
+    /// <summary>The rows a job sent, and how many of them succeeded or failed.</summary>
+    public PushCounts JobCounts(long jobId)
+    {
+        using var command = workspace.Connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT
+                count(*),
+                count(*) FILTER (WHERE _vinta_status = '{Succeeded}'),
+                count(*) FILTER (WHERE _vinta_status = '{Failed}')
+            FROM {QualifiedName}
+            WHERE _vinta_job_id = {jobId}
+            """;
+
+        using var reader = command.ExecuteReader();
+        reader.Read();
+
+        return new PushCounts(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
+    }
+
     /// <summary>
     /// The latest push that left results of another operation in the table, if any: a table
     /// serves one operation, because its results describe its last push. A push with no job
@@ -140,8 +159,7 @@ internal sealed class LoadTable
         }
 
         // Without job ids, results cannot be traced to any job.
-        var hasJobIds = Columns.Contains("_vinta_job_id", StringComparer.OrdinalIgnoreCase);
-        var jobs = hasJobIds
+        var jobs = HasColumn("_vinta_job_id")
             ? "LEFT JOIN meta.jobs j ON j.job_id = TRY_CAST(t._vinta_job_id AS BIGINT)"
             : "LEFT JOIN meta.jobs j ON false";
 
@@ -191,6 +209,9 @@ internal sealed class LoadTable
 
         transaction.Commit();
     }
+
+    private bool HasColumn(string name) =>
+        Columns.Contains(name, StringComparer.OrdinalIgnoreCase);
 
     private string QualifiedName => $"{Workspace.Quote(Schema)}.{Workspace.Quote(Table)}";
 

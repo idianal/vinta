@@ -8,7 +8,7 @@ public sealed class LoadTableTests : IDisposable
     public LoadTableTests()
     {
         workspace = Workspace.Open(directory.FullName);
-        Execute("""
+        workspace.Execute("""
             CREATE TABLE load.contact AS SELECT range AS _source_id, 'Lovelace' AS LastName
             FROM range(10)
             """);
@@ -34,7 +34,7 @@ public sealed class LoadTableTests : IDisposable
     [Fact]
     public void Find_LooksInMainWithoutASchema()
     {
-        Execute("CREATE TABLE main.account (Name VARCHAR)");
+        workspace.Execute("CREATE TABLE main.account (Name VARCHAR)");
 
         Assert.Equal("main", LoadTable.Find(workspace, "account").Schema);
     }
@@ -97,7 +97,7 @@ public sealed class LoadTableTests : IDisposable
     [Fact]
     public void ReadBatch_GivesValuesInSalesforceFormats()
     {
-        Execute("""
+        workspace.Execute("""
             CREATE TABLE load.typed AS SELECT
                 'Ada' AS name, true AS active, 42 AS count, 12.50::DECIMAL(18, 2) AS revenue,
                 DATE '2026-12-17' AS day, TIME '08:30:15.25' AS opens,
@@ -120,7 +120,7 @@ public sealed class LoadTableTests : IDisposable
     [Fact]
     public void ReadBatch_ExplainsAColumnItCannotSend()
     {
-        Execute("CREATE TABLE load.listed AS SELECT [1, 2] AS Tags");
+        workspace.Execute("CREATE TABLE load.listed AS SELECT [1, 2] AS Tags");
         var load = LoadTable.Find(workspace, "load.listed");
         load.AddResultColumns();
 
@@ -136,7 +136,7 @@ public sealed class LoadTableTests : IDisposable
         var load = LoadTable.Find(workspace, "load.contact");
         load.AddResultColumns();
 
-        Execute("""
+        workspace.Execute("""
             UPDATE load.contact SET _vinta_status = CASE
                 WHEN _source_id < 2 THEN 'succeeded'
                 WHEN _source_id < 4 THEN 'failed'
@@ -145,12 +145,5 @@ public sealed class LoadTableTests : IDisposable
             """);
 
         return load;
-    }
-
-    private void Execute(string sql)
-    {
-        using var command = workspace.Connection.CreateCommand();
-        command.CommandText = sql;
-        command.ExecuteNonQuery();
     }
 }

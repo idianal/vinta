@@ -69,13 +69,12 @@ public sealed class PullTests : IDisposable
         Assert.Equal(new PullResult("Contact", "raw.contact", 3), pulled);
         Assert.Equal(["Id", "LastName", "Birthdate", "HasOptedOutOfEmail"],
             workspace.Columns("raw", "contact"));
-        Assert.Equal(1L, Scalar("""
-            SELECT count(*) FROM raw.contact
-            WHERE Id = '0033' AND LastName = 'Turing'
+        Assert.Equal(1, workspace.CountRows("raw", "contact", """
+            Id = '0033' AND LastName = 'Turing'
               AND Birthdate = DATE '1912-06-23' AND NOT HasOptedOutOfEmail
             """));
-        Assert.Equal(1L, Scalar(
-            "SELECT count(*) FROM raw.contact WHERE Birthdate IS NULL AND HasOptedOutOfEmail"));
+        Assert.Equal(
+            1, workspace.CountRows("raw", "contact", "Birthdate IS NULL AND HasOptedOutOfEmail"));
     }
 
     [Fact]
@@ -97,7 +96,7 @@ public sealed class PullTests : IDisposable
         await Assert.ThrowsAsync<VintaException>(
             () => Run("Contact", condition: null, failSecondPage: true));
 
-        Assert.Equal(3L, Scalar("SELECT count(*) FROM raw.contact"));
+        Assert.Equal(3, workspace.CountRows("raw", "contact"));
     }
 
     [Fact]
@@ -146,11 +145,4 @@ public sealed class PullTests : IDisposable
             return Task.FromResult(
                 new HttpResponseMessage(status) { Content = new StringContent(body) });
         });
-
-    private object? Scalar(string sql)
-    {
-        using var command = workspace.Connection.CreateCommand();
-        command.CommandText = sql;
-        return command.ExecuteScalar();
-    }
 }

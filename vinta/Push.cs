@@ -7,6 +7,12 @@ internal static class Push
 {
     public const int BatchSize = 200;
 
+    // How a job stands in meta.jobs.
+    public const string Running = "running";
+    public const string Finished = "finished";
+    public const string Stopped = "stopped";
+    public const string Error = "error";
+
     /// <summary>
     /// Checks a push before anything is sent and works out what it would send. Throws a
     /// VintaException when the push must not go ahead.
@@ -51,7 +57,7 @@ internal static class Push
 
     /// <summary>
     /// Sends every row to send under a new job in meta.jobs, and records how the job ended:
-    /// finished, stopped (Ctrl-C) or error.
+    /// finished, stopped (Ctrl-C) or error. A job's counts come from the rows that name it.
     /// </summary>
     public static async Task<PushOutcome> RunAsync(
         SalesforceApi api,
@@ -60,17 +66,16 @@ internal static class Push
         ObjectInfo info,
         string operation,
         Session session,
+        long toSend,
         CancellationToken stop)
     {
         load.AddResultColumns();
 
-        var job = workspace.StartJob(
-            load.Name, info.Name, operation, session.Alias, session.Username);
-        var counts = new PushCounts();
+        var job = StartJob(workspace, load, info, operation, session);
 
         try
         {
-            await SendRowsAsync(api, load, info, operation, job, counts, stop);
+            await SendRowsAsync(api, load, info, operation, job, toSend, stop);
         }
         catch (Exception e)
         {
@@ -78,8 +83,7 @@ internal static class Push
             // be written either, the job stays running, as after a kill.
             try
             {
-                var status = e is OperationCanceledException ? "stopped" : "error";
-                workspace.FinishJob(job, status, counts);
+                FinishJob(workspace, load, job, e is OperationCanceledException ? Stopped : Error);
             }
             catch (DuckDBException)
             {
@@ -87,68 +91,114 @@ internal static class Push
 
             throw;
         }
+        finally
+        {
+            Progress.Clear();
+        }
 
-        workspace.FinishJob(job, "finished", counts);
-
-        return new PushOutcome(job, counts);
+        return new PushOutcome(job, FinishJob(workspace, load, job, Finished));
     }
 
     public static string Rows(long count) => $"{count:N0} {(count == 1 ? "row" : "rows")}";
 
-    // Sends the rows one request at a time and writes each result back into its row. Counts
-    // are kept up to date as it goes, so they are right even when the push stops.
+    // Sends the rows one request at a time and writes each result back into its row.
     private static async Task SendRowsAsync(
         SalesforceApi api,
         LoadTable load,
         ObjectInfo info,
         string operation,
         long jobId,
-        PushCounts counts,
+        long toSend,
         CancellationToken stop)
     {
         var sent = SentColumns(load, info, operation);
-        var total = load.CountToSend(operation);
         long after = -1;
+        long count = 0;
 
-        try
+        while (true)
         {
-            while (true)
+            // Ctrl-C stops the push between requests, never during one.
+            stop.ThrowIfCancellationRequested();
+
+            // Only rows after the last batch, so rows that fail now are not sent twice.
+            var batch = load.ReadBatch(operation, sent, after, BatchSize);
+
+            if (batch.Count == 0)
             {
-                // Ctrl-C stops the push between requests, never during one.
-                stop.ThrowIfCancellationRequested();
-
-                // Only rows after the last batch, so rows that fail now are not sent twice.
-                var batch = load.ReadBatch(operation, sent, after, BatchSize);
-
-                if (batch.Count == 0)
-                {
-                    return;
-                }
-
-                after = batch[^1].RowId;
-                load.MarkSending(batch.Select(r => r.RowId), jobId);
-                counts.Sent += batch.Count;
-
-                var results = await SaveAsync(api, load, info, operation, batch, counts);
-
-                load.WriteResults(batch.Zip(results, (row, result) => result.Success
-                    ? new RowResult(
-                        row.RowId,
-                        LoadTable.Succeeded,
-                        operation == "delete" ? null : result.Id,
-                        null)
-                    : new RowResult(row.RowId, LoadTable.Failed, null, result.ErrorText)));
-
-                counts.Succeeded += results.Count(r => r.Success);
-                counts.Failed += results.Count(r => !r.Success);
-
-                Progress.Show($"Pushing {load.Name}: {counts.Sent:N0} of {total:N0}");
+                return;
             }
+
+            after = batch[^1].RowId;
+            load.MarkSending(batch.Select(r => r.RowId), jobId);
+
+            var results = await SaveAsync(api, load, info, operation, batch);
+
+            load.WriteResults(batch.Zip(results, (row, result) => result.Success
+                ? new RowResult(
+                    row.RowId,
+                    LoadTable.Succeeded,
+                    operation == "delete" ? null : result.Id,
+                    null)
+                : new RowResult(row.RowId, LoadTable.Failed, null, result.ErrorText)));
+
+            count += batch.Count;
+            Progress.Show($"Pushing {load.Name}: {count:N0} of {toSend:N0}");
         }
-        finally
+    }
+
+    // Records the start of a push in meta.jobs and gives its job id.
+    private static long StartJob(
+        Workspace workspace,
+        LoadTable load,
+        ObjectInfo info,
+        string operation,
+        Session session)
+    {
+        using var command = workspace.Connection.CreateCommand();
+        command.CommandText = $"""
+            INSERT INTO meta.jobs
+                (load_table, object, operation, org_alias, username, started_at, status)
+            VALUES (?, ?, ?, ?, ?, now(), '{Running}')
+            RETURNING job_id
+            """;
+
+        string[] values = [load.Name, info.Name, operation, session.Alias, session.Username];
+
+        foreach (var value in values)
         {
-            Progress.Clear();
+            command.Parameters.Add(new DuckDBParameter(value));
         }
+
+        return (long)command.ExecuteScalar()!;
+    }
+
+    // Records how a job ended, with counts taken from the rows that name it.
+    private static PushCounts FinishJob(
+        Workspace workspace,
+        LoadTable load,
+        long jobId,
+        string status)
+    {
+        var counts = load.JobCounts(jobId);
+
+        using var command = workspace.Connection.CreateCommand();
+        command.CommandText = """
+            UPDATE meta.jobs
+            SET finished_at = now(), status = ?,
+                rows_sent = ?, rows_succeeded = ?, rows_failed = ?
+            WHERE job_id = ?
+            """;
+
+        object[] values = [status, counts.Sent, counts.Succeeded, counts.Failed, jobId];
+
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new DuckDBParameter(value));
+        }
+
+        command.ExecuteNonQuery();
+
+        return counts;
     }
 
     private static async Task<List<SaveResult>> SaveAsync(
@@ -156,8 +206,7 @@ internal static class Push
         LoadTable load,
         ObjectInfo info,
         string operation,
-        List<PushRow> batch,
-        PushCounts counts)
+        List<PushRow> batch)
     {
         try
         {
@@ -170,7 +219,6 @@ internal static class Push
             // Salesforce saved nothing: the rows failed, and the next push sends them again.
             load.WriteResults(
                 batch.Select(r => new RowResult(r.RowId, LoadTable.Failed, null, e.Message)));
-            counts.Failed += batch.Count;
 
             throw new VintaException(e.Message);
         }
@@ -206,14 +254,7 @@ internal static class Push
 }
 
 /// <summary>How many rows a push sent, and how many of them succeeded or failed.</summary>
-internal sealed class PushCounts
-{
-    public long Sent { get; set; }
-
-    public long Succeeded { get; set; }
-
-    public long Failed { get; set; }
-}
+internal sealed record PushCounts(long Sent, long Succeeded, long Failed);
 
 /// <summary>What a push would send: rows to send, rows left sending, rows that succeeded.</summary>
 internal sealed record PushPlan(long ToSend, long Sending, long Succeeded);

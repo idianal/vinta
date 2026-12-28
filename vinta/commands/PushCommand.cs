@@ -78,8 +78,8 @@ internal static class PushCommand
 
             Console.WriteLine($"Sending {summary}");
 
-            var (job, counts) =
-                await Push.RunAsync(api, workspace, load, info, op, session, cancellation);
+            var (job, counts) = await Push.RunAsync(
+                api, workspace, load, info, op, session, plan.ToSend, cancellation);
 
             Console.WriteLine(
                 $"Done as job {job}: {counts.Succeeded:N0} succeeded, {counts.Failed:N0} failed");

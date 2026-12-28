@@ -68,49 +68,6 @@ internal sealed class Workspace : IDisposable
         return new Workspace(connection);
     }
 
-    /// <summary>Records the start of a push in meta.jobs and returns its job id.</summary>
-    public long StartJob(
-        string loadTable,
-        string objectName,
-        string operation,
-        string orgAlias,
-        string username)
-    {
-        using var command = Connection.CreateCommand();
-        command.CommandText = """
-            INSERT INTO meta.jobs
-                (load_table, object, operation, org_alias, username, started_at, status)
-            VALUES (?, ?, ?, ?, ?, now(), 'running')
-            RETURNING job_id
-            """;
-
-        foreach (var value in new[] { loadTable, objectName, operation, orgAlias, username })
-        {
-            command.Parameters.Add(new DuckDBParameter(value));
-        }
-
-        return (long)command.ExecuteScalar()!;
-    }
-
-    /// <summary>Records how a push ended: finished, stopped or error.</summary>
-    public void FinishJob(long jobId, string status, PushCounts counts)
-    {
-        using var command = Connection.CreateCommand();
-        command.CommandText = """
-            UPDATE meta.jobs
-            SET finished_at = now(), status = ?,
-                rows_sent = ?, rows_succeeded = ?, rows_failed = ?
-            WHERE job_id = ?
-            """;
-
-        command.Parameters.Add(new DuckDBParameter(status));
-        command.Parameters.Add(new DuckDBParameter(counts.Sent));
-        command.Parameters.Add(new DuckDBParameter(counts.Succeeded));
-        command.Parameters.Add(new DuckDBParameter(counts.Failed));
-        command.Parameters.Add(new DuckDBParameter(jobId));
-        command.ExecuteNonQuery();
-    }
-
     /// <summary>A table's column names in order, or null if there is no such table.</summary>
     public List<string>? Columns(string schema, string table)
     {

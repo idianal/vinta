@@ -31,7 +31,7 @@ public sealed class PushTests : IDisposable
         workspace = Workspace.Open(directory.FullName);
 
         // 450 contacts; number 7 has no last name, which Salesforce refuses.
-        Execute("""
+        workspace.Execute("""
             CREATE TABLE load.contact_insert AS
             SELECT range AS _source_id,
                    CASE WHEN range <> 7 THEN 'Contact ' || range END AS lastName
@@ -66,7 +66,7 @@ public sealed class PushTests : IDisposable
     [Fact]
     public void Plan_RefusesInvalidColumns()
     {
-        Execute("ALTER TABLE load.contact_insert ADD COLUMN CreatedDate TIMESTAMPTZ");
+        workspace.Execute("ALTER TABLE load.contact_insert ADD COLUMN CreatedDate TIMESTAMPTZ");
 
         var error = Assert.Throws<VintaException>(
             () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert"));
@@ -81,7 +81,8 @@ public sealed class PushTests : IDisposable
     public async Task Plan_RefusesAnInsertWithRowsStillSending()
     {
         await Run("insert", Salesforce());
-        Execute("UPDATE load.contact_insert SET _vinta_status = 'sending' WHERE _source_id < 3");
+        workspace.Execute(
+            "UPDATE load.contact_insert SET _vinta_status = 'sending' WHERE _source_id < 3");
 
         var error = Assert.Throws<VintaException>(
             () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert"));
@@ -93,7 +94,7 @@ public sealed class PushTests : IDisposable
     public async Task Plan_RefusesATableHoldingResultsOfAnotherOperation()
     {
         await Run("insert", Salesforce());
-        Execute("ALTER TABLE load.contact_insert ADD COLUMN Id VARCHAR");
+        workspace.Execute("ALTER TABLE load.contact_insert ADD COLUMN Id VARCHAR");
 
         var error = Assert.Throws<VintaException>(
             () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "delete"));
@@ -103,6 +104,19 @@ public sealed class PushTests : IDisposable
                 "A table serves one operation: delete from a separate table, " +
                 "such as load.contact_delete.",
             error.Message);
+    }
+
+    [Fact]
+    public async Task Run_RecordsTheJob()
+    {
+        await Run("insert", Salesforce());
+
+        Assert.Equal(1L, workspace.Scalar($"""
+            SELECT count(*) FROM meta.jobs
+            WHERE job_id = {LastJob().Id} AND finished_at >= started_at
+              AND load_table = 'load.contact_insert' AND object = 'Contact'
+              AND operation = 'insert' AND org_alias = 'hub' AND username = 'me@example.com'
+            """));
     }
 
     [Fact]
@@ -127,7 +141,7 @@ public sealed class PushTests : IDisposable
             "AND _vinta_id LIKE '003%' AND _vinta_error IS NULL"));
         Assert.Equal(
             "REQUIRED_FIELD_MISSING: Required fields: [LastName]",
-            Scalar("SELECT _vinta_error FROM load.contact_insert WHERE _source_id = 7"));
+            workspace.Scalar("SELECT _vinta_error FROM load.contact_insert WHERE _source_id = 7"));
     }
 
     [Fact]
@@ -145,7 +159,7 @@ public sealed class PushTests : IDisposable
     public async Task Insert_SendsOnlyTheFailedRowsAgain()
     {
         await Run("insert", Salesforce());
-        Execute("UPDATE load.contact_insert SET lastName = 'Fixed' WHERE _source_id = 7");
+        workspace.Execute("UPDATE load.contact_insert SET lastName = 'Fixed' WHERE _source_id = 7");
         requestSizes.Clear();
 
         var (succeeded, failed) = await Run("insert", Salesforce());
@@ -154,7 +168,7 @@ public sealed class PushTests : IDisposable
         Assert.Equal([1], requestSizes);
         Assert.Equal(
             "succeeded",
-            Scalar("SELECT _vinta_status FROM load.contact_insert WHERE _source_id = 7"));
+            workspace.Scalar("SELECT _vinta_status FROM load.contact_insert WHERE _source_id = 7"));
     }
 
     [Fact]
@@ -249,7 +263,7 @@ public sealed class PushTests : IDisposable
     public async Task EarlierPush_FindsResultsWithNoJobInThisWorkspace()
     {
         await Run("insert", Salesforce());
-        Execute("UPDATE load.contact_insert SET _vinta_job_id = 99 WHERE _source_id = 5");
+        workspace.Execute("UPDATE load.contact_insert SET _vinta_job_id = 99 WHERE _source_id = 5");
         var load = LoadTable.Find(workspace, "load.contact_insert");
 
         Assert.Equal(new EarlierPush(null, null), load.EarlierPush("insert"));
@@ -259,7 +273,7 @@ public sealed class PushTests : IDisposable
     public async Task EarlierPush_FindsResultsWithoutJobIds()
     {
         await Run("insert", Salesforce());
-        Execute("ALTER TABLE load.contact_insert DROP COLUMN _vinta_job_id");
+        workspace.Execute("ALTER TABLE load.contact_insert DROP COLUMN _vinta_job_id");
         var load = LoadTable.Find(workspace, "load.contact_insert");
 
         Assert.Equal(new EarlierPush(null, null), load.EarlierPush("insert"));
@@ -269,7 +283,7 @@ public sealed class PushTests : IDisposable
     public async Task EarlierPush_IgnoresJobIdsWithoutResults()
     {
         await Run("insert", Salesforce());
-        Execute("""
+        workspace.Execute("""
             CREATE TABLE load.copy_contact_update AS
             SELECT _source_id AS Id, LastName, _vinta_job_id FROM load.contact_insert
             """);
@@ -282,7 +296,7 @@ public sealed class PushTests : IDisposable
     public async Task Plan_RefusesResultsWithNoJobInThisWorkspace()
     {
         await Run("insert", Salesforce());
-        Execute("DELETE FROM meta.jobs");
+        workspace.Execute("DELETE FROM meta.jobs");
 
         var error = Assert.Throws<VintaException>(
             () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert"));
@@ -300,7 +314,7 @@ public sealed class PushTests : IDisposable
         var stopping = new DelegateHandler(async (request, cancellation) =>
         {
             // The job's end cannot be written without its table.
-            Execute("DROP TABLE meta.jobs");
+            workspace.Execute("DROP TABLE meta.jobs");
             await stop.CancelAsync();
             return await salesforce(request, cancellation);
         });
@@ -312,7 +326,7 @@ public sealed class PushTests : IDisposable
     [Fact]
     public async Task Delete_SendsOnlyTheIds()
     {
-        Execute("""
+        workspace.Execute("""
             CREATE TABLE load.contact_delete AS
             SELECT '003' || range AS Id, 'Kept' AS LastName FROM range(3)
             """);
@@ -328,7 +342,7 @@ public sealed class PushTests : IDisposable
         using var api = new SalesforceApi(Session, deleting);
         var stop = TestContext.Current.CancellationToken;
         var (_, counts) = await Push.RunAsync(
-            api, workspace, load, Contact, "delete", Session, stop);
+            api, workspace, load, Contact, "delete", Session, toSend: 3, stop);
 
         Assert.Equal((3L, 3L, 0L), (counts.Sent, counts.Succeeded, counts.Failed));
         Assert.Equal("?allOrNone=false&ids=0030,0031,0032", uri);
@@ -342,8 +356,9 @@ public sealed class PushTests : IDisposable
     {
         var load = LoadTable.Find(workspace, "load.contact_insert");
         using var api = new SalesforceApi(Session, handler);
+        var toSend = load.CountToSend(operation);
         var (_, counts) = await Push.RunAsync(
-            api, workspace, load, Contact, operation, Session, stop);
+            api, workspace, load, Contact, operation, Session, toSend, stop);
 
         return (counts.Succeeded, counts.Failed);
     }
@@ -409,20 +424,6 @@ public sealed class PushTests : IDisposable
         };
     };
 
-    private object? Count(string condition) =>
-        Scalar($"SELECT count(*) FROM load.contact_insert WHERE {condition}");
-
-    private object? Scalar(string sql)
-    {
-        using var command = workspace.Connection.CreateCommand();
-        command.CommandText = sql;
-        return command.ExecuteScalar();
-    }
-
-    private void Execute(string sql)
-    {
-        using var command = workspace.Connection.CreateCommand();
-        command.CommandText = sql;
-        command.ExecuteNonQuery();
-    }
+    private long Count(string condition) =>
+        workspace.CountRows("load", "contact_insert", condition);
 }
