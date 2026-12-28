@@ -1,3 +1,5 @@
+using DuckDB.NET.Data;
+
 namespace Vinta;
 
 /// <summary>Sends a load table's rows to Salesforce, one request at a time.</summary>
@@ -19,12 +21,15 @@ internal static class Push
             throw new VintaException($"{load.Name} cannot be pushed to {info.Name}:{list}");
         }
 
-        if (load.EarlierOperation(operation) is var (jobId, earlier))
+        if (load.EarlierPush(operation) is { } earlier)
         {
+            var before = earlier.JobId is { } jobId
+                ? $"was pushed with {earlier.Operation} before (job {jobId})"
+                : "holds results of a push this workspace has no job for";
+
             throw new VintaException(
-                $"{load.Name} was pushed with {earlier} before (job {jobId}). A table " +
-                $"serves one operation: {operation} from a separate table, such as " +
-                $"load.{info.Name.ToLowerInvariant()}_{operation}.");
+                $"{load.Name} {before}. A table serves one operation: {operation} from a " +
+                $"separate table, such as load.{info.Name.ToLowerInvariant()}_{operation}.");
         }
 
         var sending = load.CountWithStatus(LoadTable.Sending);
@@ -62,22 +67,28 @@ internal static class Push
         var job = workspace.StartJob(
             load.Name, info.Name, operation, session.Alias, session.Username);
         var counts = new PushCounts();
-        var status = "error";
 
         try
         {
             await SendRowsAsync(api, load, info, operation, job, counts, stop);
-            status = "finished";
         }
-        catch (OperationCanceledException)
+        catch (Exception e)
         {
-            status = "stopped";
+            // The error that stopped the push is the one to report. If the job's end cannot
+            // be written either, the job stays running, as after a kill.
+            try
+            {
+                var status = e is OperationCanceledException ? "stopped" : "error";
+                workspace.FinishJob(job, status, counts);
+            }
+            catch (DuckDBException)
+            {
+            }
+
             throw;
         }
-        finally
-        {
-            workspace.FinishJob(job, status, counts);
-        }
+
+        workspace.FinishJob(job, "finished", counts);
 
         return new PushOutcome(job, counts);
     }

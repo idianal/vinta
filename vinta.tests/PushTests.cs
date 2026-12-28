@@ -228,21 +228,85 @@ public sealed class PushTests : IDisposable
     }
 
     [Fact]
-    public async Task EarlierOperation_NamesTheJobOfAnotherOperation()
+    public async Task EarlierPush_NamesTheJobOfAnotherOperation()
     {
         await Run("insert", Salesforce());
         var load = LoadTable.Find(workspace, "load.contact_insert");
 
-        Assert.Null(load.EarlierOperation("insert"));
-        Assert.Equal((LastJob().Id, "insert"), load.EarlierOperation("delete"));
+        Assert.Null(load.EarlierPush("insert"));
+        Assert.Equal(new EarlierPush(LastJob().Id, "insert"), load.EarlierPush("delete"));
     }
 
     [Fact]
-    public void EarlierOperation_IgnoresATableNeverPushed()
+    public void EarlierPush_IgnoresATableNeverPushed()
     {
         var load = LoadTable.Find(workspace, "load.contact_insert");
 
-        Assert.Null(load.EarlierOperation("delete"));
+        Assert.Null(load.EarlierPush("delete"));
+    }
+
+    [Fact]
+    public async Task EarlierPush_FindsResultsWithNoJobInThisWorkspace()
+    {
+        await Run("insert", Salesforce());
+        Execute("UPDATE load.contact_insert SET _vinta_job_id = 99 WHERE _source_id = 5");
+        var load = LoadTable.Find(workspace, "load.contact_insert");
+
+        Assert.Equal(new EarlierPush(null, null), load.EarlierPush("insert"));
+    }
+
+    [Fact]
+    public async Task EarlierPush_FindsResultsWithoutJobIds()
+    {
+        await Run("insert", Salesforce());
+        Execute("ALTER TABLE load.contact_insert DROP COLUMN _vinta_job_id");
+        var load = LoadTable.Find(workspace, "load.contact_insert");
+
+        Assert.Equal(new EarlierPush(null, null), load.EarlierPush("insert"));
+    }
+
+    [Fact]
+    public async Task EarlierPush_IgnoresJobIdsWithoutResults()
+    {
+        await Run("insert", Salesforce());
+        Execute("""
+            CREATE TABLE load.copy_contact_update AS
+            SELECT _source_id AS Id, LastName, _vinta_job_id FROM load.contact_insert
+            """);
+        var load = LoadTable.Find(workspace, "load.copy_contact_update");
+
+        Assert.Null(load.EarlierPush("update"));
+    }
+
+    [Fact]
+    public async Task Plan_RefusesResultsWithNoJobInThisWorkspace()
+    {
+        await Run("insert", Salesforce());
+        Execute("DELETE FROM meta.jobs");
+
+        var error = Assert.Throws<VintaException>(
+            () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert"));
+
+        Assert.StartsWith(
+            "load.contact_insert holds results of a push this workspace has no job for.",
+            error.Message);
+    }
+
+    [Fact]
+    public async Task Run_ReportsTheErrorThatStoppedThePushEvenIfTheJobCannotBeWritten()
+    {
+        using var stop = new CancellationTokenSource();
+        var salesforce = Answer();
+        var stopping = new DelegateHandler(async (request, cancellation) =>
+        {
+            // The job's end cannot be written without its table.
+            Execute("DROP TABLE meta.jobs");
+            await stop.CancelAsync();
+            return await salesforce(request, cancellation);
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => Run("insert", stopping, stop.Token));
     }
 
     [Fact]

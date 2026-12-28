@@ -127,29 +127,44 @@ internal sealed class LoadTable
     }
 
     /// <summary>
-    /// The latest job that left results of another operation in the table, if any: a table
-    /// serves one operation, because its results describe its last push.
+    /// The latest push that left results of another operation in the table, if any: a table
+    /// serves one operation, because its results describe its last push. A push with no job
+    /// in this workspace, such as one copied from another workspace, comes first, as a push
+    /// of unknown operation.
     /// </summary>
-    public (long JobId, string Operation)? EarlierOperation(string operation)
+    public EarlierPush? EarlierPush(string operation)
     {
-        if (!Columns.Contains("_vinta_job_id", StringComparer.OrdinalIgnoreCase))
+        if (!HasResults)
         {
             return null;
         }
 
+        // Without job ids, results cannot be traced to any job.
+        var hasJobIds = Columns.Contains("_vinta_job_id", StringComparer.OrdinalIgnoreCase);
+        var jobs = hasJobIds
+            ? "LEFT JOIN meta.jobs j ON j.job_id = TRY_CAST(t._vinta_job_id AS BIGINT)"
+            : "LEFT JOIN meta.jobs j ON false";
+
         using var command = workspace.Connection.CreateCommand();
         command.CommandText = $"""
             SELECT j.job_id, j.operation
-            FROM {QualifiedName} t JOIN meta.jobs j ON j.job_id = t._vinta_job_id
-            WHERE t._vinta_status IS NOT NULL AND j.operation <> ?
-            ORDER BY j.job_id DESC
+            FROM {QualifiedName} t {jobs}
+            WHERE t._vinta_status IS NOT NULL AND (j.job_id IS NULL OR j.operation <> ?)
+            ORDER BY j.job_id DESC NULLS FIRST
             LIMIT 1
             """;
         command.Parameters.Add(new DuckDBParameter(operation));
 
         using var reader = command.ExecuteReader();
 
-        return reader.Read() ? (reader.GetInt64(0), reader.GetString(1)) : null;
+        if (!reader.Read())
+        {
+            return null;
+        }
+
+        return reader.IsDBNull(0)
+            ? new EarlierPush(null, null)
+            : new EarlierPush(reader.GetInt64(0), reader.GetString(1));
     }
 
     /// <summary>Writes the results of one request in one transaction.</summary>
@@ -207,3 +222,6 @@ internal sealed record PushRow(long RowId, JsonObject Record);
 
 /// <summary>What to write back into a row after its request.</summary>
 internal sealed record RowResult(long RowId, string Status, string? Id, string? Error);
+
+/// <summary>A push that left results in a table, with nulls when its job is unknown.</summary>
+internal sealed record EarlierPush(long? JobId, string? Operation);
