@@ -16,7 +16,8 @@ public sealed class PullTests : IDisposable
             { "name": "LastName", "type": "string" },
             { "name": "MailingAddress", "type": "address" },
             { "name": "Birthdate", "type": "date" },
-            { "name": "HasOptedOutOfEmail", "type": "boolean" }
+            { "name": "HasOptedOutOfEmail", "type": "boolean" },
+            { "name": "Score__c", "type": "double", "precision": 18, "scale": 0 }
           ]
         }
         """;
@@ -28,9 +29,9 @@ public sealed class PullTests : IDisposable
           "nextRecordsUrl": "/services/data/v66.0/query/01g000000000001-2000",
           "records": [
             { "attributes": {}, "Id": "0031", "LastName": "Lovelace",
-              "Birthdate": "1815-12-10", "HasOptedOutOfEmail": false },
+              "Birthdate": "1815-12-10", "HasOptedOutOfEmail": false, "Score__c": 7.9 },
             { "attributes": {}, "Id": "0032", "LastName": "Hopper",
-              "Birthdate": null, "HasOptedOutOfEmail": true }
+              "Birthdate": null, "HasOptedOutOfEmail": true, "Score__c": null }
           ]
         }
         """;
@@ -41,7 +42,7 @@ public sealed class PullTests : IDisposable
           "done": true,
           "records": [
             { "attributes": {}, "Id": "0033", "LastName": "Turing",
-              "Birthdate": "1912-06-23", "HasOptedOutOfEmail": false }
+              "Birthdate": "1912-06-23", "HasOptedOutOfEmail": false, "Score__c": -1000.5 }
           ]
         }
         """;
@@ -67,7 +68,7 @@ public sealed class PullTests : IDisposable
         var pulled = await Run("contact", condition: null);
 
         Assert.Equal(new PullResult("Contact", "raw.contact", 3), pulled);
-        Assert.Equal(["Id", "LastName", "Birthdate", "HasOptedOutOfEmail"],
+        Assert.Equal(["Id", "LastName", "Birthdate", "HasOptedOutOfEmail", "Score__c"],
             workspace.Columns("raw", "contact"));
         Assert.Equal(1, workspace.CountRows("raw", "contact", """
             Id = '0033' AND LastName = 'Turing'
@@ -78,12 +79,20 @@ public sealed class PullTests : IDisposable
     }
 
     [Fact]
+    public async Task Pull_KeepsDecimalsBeyondTheFieldsScale()
+    {
+        await Run("Contact", condition: null);
+
+        Assert.Equal(2, workspace.CountRows("raw", "contact", "Score__c IN (7.9, -1000.5)"));
+    }
+
+    [Fact]
     public async Task Pull_QueriesThePullFieldsWithTheCondition()
     {
         await Run("Contact", "LastName LIKE 'T%'");
 
         Assert.Equal(
-            "SELECT Id, LastName, Birthdate, HasOptedOutOfEmail FROM Contact " +
+            "SELECT Id, LastName, Birthdate, HasOptedOutOfEmail, Score__c FROM Contact " +
                 "WHERE LastName LIKE 'T%'",
             Uri.UnescapeDataString(queries[0].Split("q=")[1]));
     }

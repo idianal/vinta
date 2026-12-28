@@ -103,6 +103,41 @@ public sealed class WorkspaceTests : IDisposable
     }
 
     [Fact]
+    public async Task ReplaceTable_KeepsDecimalsBeyondTheScale()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+
+        await workspace.ReplaceTableAsync(
+            "raw",
+            "account",
+            [("Revenue", "DECIMAL(18, 0)")],
+            Rows([7.9m], [-1000.5m], [12.345m], [null]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("DECIMAL(21,3)", ColumnType(workspace, "Revenue"));
+        Assert.Equal(
+            "7.900,-1000.500,12.345",
+            workspace.Scalar("SELECT string_agg(Revenue::VARCHAR, ',') FROM raw.account"));
+    }
+
+    [Fact]
+    public async Task ReplaceTable_KeepsTheTypeWhenTheValuesFit()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+
+        // Trailing zeros are not decimals a value needs.
+        await workspace.ReplaceTableAsync(
+            "raw",
+            "account",
+            [("Revenue", "DECIMAL(18, 1)"), ("Rate", "DECIMAL(5, 2)")],
+            Rows([1000.50m, 1.5m], [3m, null]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("DECIMAL(18,1)", ColumnType(workspace, "Revenue"));
+        Assert.Equal("DECIMAL(5,2)", ColumnType(workspace, "Rate"));
+    }
+
+    [Fact]
     public async Task ReplaceTable_ReplacesThePreviousRows()
     {
         using var workspace = Workspace.Open(directory.FullName);
@@ -168,6 +203,12 @@ public sealed class WorkspaceTests : IDisposable
 
         Assert.Equal(3L, workspace.CountRows("load", "contact_insert"));
     }
+
+    private static object? ColumnType(Workspace workspace, string column) =>
+        workspace.Scalar($"""
+            SELECT data_type FROM duckdb_columns()
+            WHERE table_name = 'account' AND column_name = '{column}'
+            """);
 
     private static Task<long> Replace(Workspace workspace, IAsyncEnumerable<object?[]> rows) =>
         workspace.ReplaceTableAsync(
