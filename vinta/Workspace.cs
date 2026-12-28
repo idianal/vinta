@@ -94,12 +94,24 @@ internal sealed class Workspace : IDisposable
         return columns.Count > 0 ? columns : null;
     }
 
-    public long CountRows(string schema, string table)
+    /// <summary>Counts a table's rows, or those that match a SQL condition.</summary>
+    public long CountRows(string schema, string table, string? condition = null)
     {
         using var command = Connection.CreateCommand();
         command.CommandText = $"SELECT count(*) FROM {Quote(schema)}.{Quote(table)}";
 
+        if (condition is not null)
+        {
+            command.CommandText += $" WHERE {condition}";
+        }
+
         return (long)command.ExecuteScalar()!;
+    }
+
+    public void AddColumn(string schema, string table, string column, string type)
+    {
+        var name = $"{Quote(schema)}.{Quote(table)}";
+        Execute($"ALTER TABLE {name} ADD COLUMN IF NOT EXISTS {Quote(column)} {type}");
     }
 
     /// <summary>

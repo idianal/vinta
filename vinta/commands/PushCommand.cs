@@ -39,35 +39,56 @@ internal static class PushCommand
 
         command.SetAction(async (result, cancellation) =>
         {
-            var tableName = result.GetValue(table)!;
-            var (schema, name) = SplitName(tableName);
             var op = result.GetValue(operation)!;
-
             var session = SalesforceCli.Connect(result.GetValue(org)!, cancellation);
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
             using var api = new SalesforceApi(session);
 
-            var columns = workspace.Columns(schema, name)
-                ?? throw new VintaException($"The workspace has no table {tableName}.");
-
+            var load = LoadTable.Find(workspace, result.GetValue(table)!);
             var info = await api.DescribeAsync(result.GetValue(sobject)!, cancellation);
-            var problems = Validation.Check(info, columns, op);
+            var problems = Validation.Check(info, load.Columns, op);
 
             if (problems.Count > 0)
             {
                 var list = string.Concat(problems.Select(p => $"\n  - {p}"));
-                throw new VintaException($"{tableName} cannot be pushed to {info.Name}:{list}");
+                throw new VintaException($"{load.Name} cannot be pushed to {info.Name}:{list}");
             }
 
-            var rows = workspace.CountRows(schema, name);
-            var plan = $"{rows:N0} {(rows == 1 ? "row" : "rows")} of {tableName} " +
-                $"to {op} in {info.Name}, {session}";
+            var sending = load.CountWithStatus(LoadTable.Sending);
+
+            if (op == "insert" && sending > 0)
+            {
+                throw new VintaException(
+                    $"{Rows(sending)} of {load.Name} are still sending from an interrupted " +
+                    "push, and Salesforce may have created their records. Check the target, " +
+                    "then mark each of these rows:\n" +
+                    "  - created:     _vinta_status = 'succeeded', _vinta_id = the record's Id\n" +
+                    "  - not created: _vinta_status = NULL, to send it again");
+            }
+
+            var toSend = load.CountToSend(op);
+            var succeeded = load.CountWithStatus(LoadTable.Succeeded);
+            var skipped = succeeded > 0 ? $"; {Rows(succeeded)} succeeded before" : "";
+
+            if (toSend == 0)
+            {
+                Console.WriteLine($"Nothing to send from {load.Name}{skipped}");
+                return 0;
+            }
+
+            var resent = op != "insert" && sending > 0
+                ? $", with {Rows(sending)} from an interrupted push"
+                : "";
+            var plan = $"{Rows(toSend)} of {load.Name} to {op} in {info.Name}, {session}" +
+                $"{resent}{skipped}";
 
             if (result.GetValue(dryRun))
             {
                 Console.WriteLine($"Ready: {plan}");
                 return 0;
             }
+
+            load.AddResultColumns();
 
             // Not implemented yet: report what would happen.
             Console.WriteLine($"Would send {plan}");
@@ -78,11 +99,5 @@ internal static class PushCommand
         return command;
     }
 
-    // load.Contact is the table Contact in the schema load; a bare name is in main.
-    private static (string Schema, string Table) SplitName(string name)
-    {
-        var dot = name.IndexOf('.');
-
-        return dot < 0 ? ("main", name) : (name[..dot], name[(dot + 1)..]);
-    }
+    private static string Rows(long count) => $"{count:N0} {(count == 1 ? "row" : "rows")}";
 }
