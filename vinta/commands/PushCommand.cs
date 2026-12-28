@@ -40,6 +40,12 @@ internal static class PushCommand
         command.SetAction(async (result, cancellation) =>
         {
             var op = result.GetValue(operation)!;
+
+            if (Validation.CheckName(result.GetValue(table)!, op) is { } mismatch)
+            {
+                throw new VintaException(mismatch);
+            }
+
             var session = SalesforceCli.Connect(result.GetValue(org)!, cancellation);
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
             using var api = new SalesforceApi(session);
@@ -89,9 +95,16 @@ internal static class PushCommand
             }
 
             load.AddResultColumns();
+            Console.WriteLine($"Sending {plan}");
 
-            // Not implemented yet: report what would happen.
-            Console.WriteLine($"Would send {plan}");
+            var (saved, failed) = await Push.RunAsync(api, load, info, op, cancellation);
+            Console.WriteLine($"Done: {saved:N0} succeeded, {failed:N0} failed");
+
+            if (failed > 0)
+            {
+                Console.WriteLine($"See _vinta_error in {load.Name} for the reasons.");
+                return 2;
+            }
 
             return 0;
         });

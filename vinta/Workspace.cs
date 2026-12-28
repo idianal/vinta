@@ -165,7 +165,7 @@ internal sealed class Workspace : IDisposable
         command.ExecuteNonQuery();
     }
 
-    private static string Quote(string identifier) => $"\"{identifier.Replace("\"", "\"\"")}\"";
+    internal static string Quote(string identifier) => $"\"{identifier.Replace("\"", "\"\"")}\"";
 
     // The appender has one method per type, so pick it by the value's type.
     private static void Append(IDuckDBAppenderRow row, object? value)

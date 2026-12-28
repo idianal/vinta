@@ -9,7 +9,7 @@ public sealed class LoadTableTests : IDisposable
     {
         workspace = Workspace.Open(directory.FullName);
         Execute("""
-            CREATE TABLE load.Contact AS SELECT range AS _source_id, 'Lovelace' AS LastName
+            CREATE TABLE load.contact AS SELECT range AS _source_id, 'Lovelace' AS LastName
             FROM range(10)
             """);
     }
@@ -21,8 +21,8 @@ public sealed class LoadTableTests : IDisposable
     }
 
     [Theory]
-    [InlineData("load.Contact", "load", "Contact")]
-    [InlineData("LOAD.contact", "LOAD", "contact")]
+    [InlineData("load.contact", "load", "contact")]
+    [InlineData("LOAD.Contact", "LOAD", "Contact")]
     public void Find_SplitsSchemaAndTable(string name, string schema, string table)
     {
         var load = LoadTable.Find(workspace, name);
@@ -34,23 +34,23 @@ public sealed class LoadTableTests : IDisposable
     [Fact]
     public void Find_LooksInMainWithoutASchema()
     {
-        Execute("CREATE TABLE main.Account (Name VARCHAR)");
+        Execute("CREATE TABLE main.account (Name VARCHAR)");
 
-        Assert.Equal("main", LoadTable.Find(workspace, "Account").Schema);
+        Assert.Equal("main", LoadTable.Find(workspace, "account").Schema);
     }
 
     [Fact]
     public void Find_ExplainsAMissingTable()
     {
-        var error = Assert.Throws<VintaException>(() => LoadTable.Find(workspace, "load.Acount"));
+        var error = Assert.Throws<VintaException>(() => LoadTable.Find(workspace, "load.acount"));
 
-        Assert.Equal("The workspace has no table load.Acount.", error.Message);
+        Assert.Equal("The workspace has no table load.acount.", error.Message);
     }
 
     [Fact]
     public void BeforeTheFirstPush_EveryRowIsToSend()
     {
-        var load = LoadTable.Find(workspace, "load.Contact");
+        var load = LoadTable.Find(workspace, "load.contact");
 
         Assert.False(load.HasResults);
         Assert.Equal(10, load.CountToSend("insert"));
@@ -60,7 +60,7 @@ public sealed class LoadTableTests : IDisposable
     [Fact]
     public void AddResultColumns_AddsThemOnceAndKeepsTheRows()
     {
-        var load = LoadTable.Find(workspace, "load.Contact");
+        var load = LoadTable.Find(workspace, "load.contact");
 
         load.AddResultColumns();
         load.AddResultColumns();
@@ -94,14 +94,50 @@ public sealed class LoadTableTests : IDisposable
         Assert.Equal(2, load.CountWithStatus(LoadTable.Sending));
     }
 
+    [Fact]
+    public void ReadBatch_GivesValuesInSalesforceFormats()
+    {
+        Execute("""
+            CREATE TABLE load.typed AS SELECT
+                'Ada' AS name, true AS active, 42 AS count, 12.50::DECIMAL(18, 2) AS revenue,
+                DATE '2026-12-17' AS day, TIME '08:30:15.25' AS opens,
+                TIMESTAMPTZ '2026-12-17 02:10:29.5+00' AS seen, NULL::VARCHAR AS empty
+            """);
+        var load = LoadTable.Find(workspace, "load.typed");
+        load.AddResultColumns();
+        string[] fields = ["Name", "Active", "Count", "Revenue", "Day", "Opens", "Seen", "Empty"];
+
+        var row = Assert.Single(load.ReadBatch(
+            "insert", load.Columns.Take(8).Zip(fields).ToList(), afterRowId: -1, size: 200));
+
+        Assert.Equal(
+            "{\"Name\":\"Ada\",\"Active\":true,\"Count\":42,\"Revenue\":12.50," +
+            "\"Day\":\"2026-12-17\",\"Opens\":\"08:30:15.250Z\"," +
+            "\"Seen\":\"2026-12-17T02:10:29.500Z\",\"Empty\":null}",
+            row.Record.ToJsonString());
+    }
+
+    [Fact]
+    public void ReadBatch_ExplainsAColumnItCannotSend()
+    {
+        Execute("CREATE TABLE load.listed AS SELECT [1, 2] AS Tags");
+        var load = LoadTable.Find(workspace, "load.listed");
+        load.AddResultColumns();
+
+        var error = Assert.Throws<VintaException>(
+            () => load.ReadBatch("insert", [("Tags", "Tags")], afterRowId: -1, size: 200));
+
+        Assert.StartsWith("Column Tags holds", error.Message);
+    }
+
     // Rows 0-1 succeeded, 2-3 failed, 4-5 sending, 6-9 never sent.
     private LoadTable WithStatuses()
     {
-        var load = LoadTable.Find(workspace, "load.Contact");
+        var load = LoadTable.Find(workspace, "load.contact");
         load.AddResultColumns();
 
         Execute("""
-            UPDATE load.Contact SET _vinta_status = CASE
+            UPDATE load.contact SET _vinta_status = CASE
                 WHEN _source_id < 2 THEN 'succeeded'
                 WHEN _source_id < 4 THEN 'failed'
                 WHEN _source_id < 6 THEN 'sending'

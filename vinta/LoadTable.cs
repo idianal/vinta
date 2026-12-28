@@ -1,3 +1,7 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using DuckDB.NET.Data;
+
 namespace Vinta;
 
 /// <summary>A table in the workspace that a push sends, and that holds its results.</summary>
@@ -75,4 +79,105 @@ internal sealed class LoadTable
     public long CountWithStatus(string status) => HasResults
         ? workspace.CountRows(Schema, Table, $"_vinta_status = '{status}'")
         : 0;
+
+    /// <summary>
+    /// Reads the next rows to send after a rowid, in rowid order, as Salesforce records.
+    /// Each sent column is named after its field, as describe spells it.
+    /// </summary>
+    public List<PushRow> ReadBatch(
+        string operation,
+        IReadOnlyList<(string Column, string Field)> sent,
+        long afterRowId,
+        int size)
+    {
+        using var command = workspace.Connection.CreateCommand();
+        var columns = string.Join(", ", sent.Select(c => Workspace.Quote(c.Column)));
+        command.CommandText = $"""
+            SELECT rowid, {columns} FROM {QualifiedName}
+            WHERE rowid > {afterRowId} AND ({ToSend(operation)})
+            ORDER BY rowid LIMIT {size}
+            """;
+
+        using var reader = command.ExecuteReader();
+        var rows = new List<PushRow>();
+
+        while (reader.Read())
+        {
+            var record = new JsonObject();
+
+            for (var i = 0; i < sent.Count; i++)
+            {
+                record[sent[i].Field] = ToJson(reader.GetValue(i + 1), sent[i].Column);
+            }
+
+            rows.Add(new PushRow(reader.GetInt64(0), record));
+        }
+
+        return rows;
+    }
+
+    public void MarkSending(IEnumerable<long> rowIds)
+    {
+        using var command = workspace.Connection.CreateCommand();
+        command.CommandText = $"""
+            UPDATE {QualifiedName} SET _vinta_status = '{Sending}'
+            WHERE rowid IN ({string.Join(", ", rowIds)})
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Writes the results of one request in one transaction.</summary>
+    public void WriteResults(IEnumerable<RowResult> results)
+    {
+        using var transaction = workspace.Connection.BeginTransaction();
+        using var command = workspace.Connection.CreateCommand();
+        command.CommandText = $"""
+            UPDATE {QualifiedName}
+            SET _vinta_status = ?, _vinta_id = coalesce(?, _vinta_id), _vinta_error = ?
+            WHERE rowid = ?
+            """;
+
+        // A row whose result has no Id keeps the Id it had.
+        foreach (var result in results)
+        {
+            command.Parameters.Clear();
+            command.Parameters.Add(new DuckDBParameter(result.Status));
+            command.Parameters.Add(new DuckDBParameter((object?)result.Id ?? DBNull.Value));
+            command.Parameters.Add(new DuckDBParameter((object?)result.Error ?? DBNull.Value));
+            command.Parameters.Add(new DuckDBParameter(result.RowId));
+            command.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+    }
+
+    private string QualifiedName => $"{Workspace.Quote(Schema)}.{Workspace.Quote(Table)}";
+
+    // Values in the text formats Salesforce expects. Timestamps without a zone count as UTC.
+    private static JsonNode? ToJson(object value, string column) => value switch
+    {
+        DBNull => null,
+        string v => JsonValue.Create(v),
+        bool v => JsonValue.Create(v),
+        int v => JsonValue.Create(v),
+        long v => JsonValue.Create(v),
+        short v => JsonValue.Create(v),
+        decimal v => JsonValue.Create(v),
+        double v => JsonValue.Create(v),
+        float v => JsonValue.Create(v),
+        DateOnly v => JsonValue.Create(v.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+        TimeOnly v => JsonValue.Create(
+            v.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "Z"),
+        DateTime v => JsonValue.Create(
+            v.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)),
+        _ => throw new VintaException(
+            $"Column {column} holds {value.GetType().Name} values, which vinta cannot send. " +
+            "Cast it to a plain type in SQL, such as VARCHAR."),
+    };
 }
+
+/// <summary>A row to send: where it is, and the record made from it.</summary>
+internal sealed record PushRow(long RowId, JsonObject Record);
+
+/// <summary>What to write back into a row after its request.</summary>
+internal sealed record RowResult(long RowId, string Status, string? Id, string? Error);

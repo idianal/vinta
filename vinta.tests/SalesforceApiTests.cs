@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json.Nodes;
 
 namespace Vinta.Tests;
 
@@ -176,6 +177,110 @@ public sealed class SalesforceApiTests
             () => api.DescribeAsync("Account", stop.Token));
     }
 
+    private const string TwoResults = """
+        [
+          { "id": "003000000000001AAA", "success": true, "errors": [] },
+          {
+            "id": null,
+            "success": false,
+            "errors": [
+              { "statusCode": "REQUIRED_FIELD_MISSING", "message": "Required fields: [LastName]" },
+              { "statusCode": "OTHER", "message": "Second error" }
+            ]
+          }
+        ]
+        """;
+
+    [Fact]
+    public async Task Save_PostsAnInsertWithTheObjectType()
+    {
+        var handler = new FakeHandler(HttpStatusCode.OK, TwoResults);
+        using var api = new SalesforceApi(Session, handler);
+
+        var results = await api.SaveAsync(
+            "insert",
+            "Contact",
+            [new JsonObject { ["LastName"] = "Lovelace" }, new JsonObject { ["LastName"] = null }],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("POST", handler.Methods[0]);
+        Assert.Equal(
+            "https://example.my.salesforce.com/services/data/v66.0/composite/sobjects",
+            handler.Uris[0]);
+        Assert.Equal(
+            """{"allOrNone":false,"records":[""" +
+            """{"attributes":{"type":"Contact"},"LastName":"Lovelace"},""" +
+            """{"attributes":{"type":"Contact"},"LastName":null}]}""",
+            handler.Bodies[0]);
+
+        Assert.Equal("003000000000001AAA", results[0].Id);
+        Assert.True(results[0].Success);
+        Assert.False(results[1].Success);
+        Assert.Equal(
+            "REQUIRED_FIELD_MISSING: Required fields: [LastName]; OTHER: Second error",
+            results[1].ErrorText);
+    }
+
+    [Fact]
+    public async Task Save_PatchesAnUpdate()
+    {
+        var handler = new FakeHandler(HttpStatusCode.OK, TwoResults);
+        using var api = new SalesforceApi(Session, handler);
+
+        await api.SaveAsync(
+            "update",
+            "Contact",
+            [new JsonObject { ["Id"] = "003A" }, new JsonObject { ["Id"] = "003B" }],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("PATCH", handler.Methods[0]);
+        Assert.Contains(""""Id":"003A"""", handler.Bodies[0]);
+    }
+
+    [Fact]
+    public async Task Save_DeletesByIdsInTheUrl()
+    {
+        var handler = new FakeHandler(HttpStatusCode.OK, TwoResults);
+        using var api = new SalesforceApi(Session, handler);
+
+        await api.SaveAsync(
+            "delete",
+            "Contact",
+            [new JsonObject { ["Id"] = "003A" }, new JsonObject { ["Id"] = "003B" }],
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("DELETE", handler.Methods[0]);
+        Assert.Null(handler.Bodies[0]);
+        Assert.Equal(
+            "https://example.my.salesforce.com/services/data/v66.0/composite/sobjects" +
+                "?allOrNone=false&ids=003A,003B",
+            handler.Uris[0]);
+    }
+
+    [Fact]
+    public async Task Save_ReportsARefusedRequestApart()
+    {
+        var handler = new FakeHandler(HttpStatusCode.Forbidden, """
+            [{ "errorCode": "REQUEST_LIMIT_EXCEEDED", "message": "TotalRequests Limit exceeded." }]
+            """);
+        using var api = new SalesforceApi(Session, handler);
+
+        var error = await Assert.ThrowsAsync<RejectedException>(() => api.SaveAsync(
+            "insert", "Contact", [new JsonObject()], TestContext.Current.CancellationToken));
+
+        Assert.Contains("REQUEST_LIMIT_EXCEEDED", error.Message);
+    }
+
+    [Fact]
+    public async Task Save_DistrustsAReplyWithTheWrongNumberOfResults()
+    {
+        var handler = new FakeHandler(HttpStatusCode.OK, TwoResults);
+        using var api = new SalesforceApi(Session, handler);
+
+        await Assert.ThrowsAsync<VintaException>(() => api.SaveAsync(
+            "insert", "Contact", [new JsonObject()], TestContext.Current.CancellationToken));
+    }
+
     [Theory]
     [InlineData("""[{ "errorCode": "X", "message": "One\n\ttwo" }]""", "X: One two")]
     [InlineData("<html>Bad gateway</html>", "no details given")]
@@ -193,52 +298,5 @@ public sealed class SalesforceApiTests
 
         return await Assert.ThrowsAsync<VintaException>(
             () => api.DescribeAsync("Account", TestContext.Current.CancellationToken));
-    }
-
-    // Answers each request by running the given code.
-    private sealed class DelegateHandler(
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
-        : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken) => send(request, cancellationToken);
-    }
-
-    // A reply whose connection drops before the body is read.
-    private sealed class DroppingContent : HttpContent
-    {
-        protected override Task SerializeToStreamAsync(
-            Stream stream,
-            TransportContext? context) =>
-            throw new IOException("Connection reset by peer");
-
-        protected override bool TryComputeLength(out long length)
-        {
-            length = 0;
-            return false;
-        }
-    }
-
-    // Answers requests with the given replies in turn and remembers what was sent.
-    private sealed class FakeHandler(HttpStatusCode status, params string[] bodies)
-        : HttpMessageHandler
-    {
-        public List<string> Uris { get; } = [];
-
-        public string? Authorization { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
-        {
-            Uris.Add(request.RequestUri!.AbsoluteUri);
-            Authorization = request.Headers.Authorization?.ToString();
-
-            return Task.FromResult(new HttpResponseMessage(status)
-            {
-                Content = new StringContent(bodies[Uris.Count - 1]),
-            });
-        }
     }
 }

@@ -42,6 +42,8 @@ internal static class PullCommand
                     throw new VintaException($"{info.Name} cannot be queried.");
                 }
 
+                // Tables are named in lowercase, as is usual in DuckDB: raw.contact.
+                var tableName = info.Name.ToLowerInvariant();
                 var fields = info.PullFields.ToList();
                 var columns = fields.Select(f => (f.Name, f.ColumnType)).ToList();
                 var total = 0;
@@ -65,7 +67,7 @@ internal static class PullCommand
                 try
                 {
                     count = await workspace.ReplaceTableAsync(
-                        "raw", info.Name, columns, rows, cancellation);
+                        "raw", tableName, columns, rows, cancellation);
                 }
                 finally
                 {
@@ -73,7 +75,7 @@ internal static class PullCommand
                 }
 
                 var records = count == 1 ? "record" : "records";
-                Console.WriteLine($"Pulled {count:N0} {info.Name} {records} into raw.{info.Name}");
+                Console.WriteLine($"Pulled {count:N0} {info.Name} {records} into raw.{tableName}");
             }
 
             return 0;

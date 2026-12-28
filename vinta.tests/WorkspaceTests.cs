@@ -77,11 +77,11 @@ public sealed class WorkspaceTests : IDisposable
         ];
 
         var count = await workspace.ReplaceTableAsync(
-            "raw", "Account", Columns, Rows(row), TestContext.Current.CancellationToken);
+            "raw", "account", Columns, Rows(row), TestContext.Current.CancellationToken);
 
         Assert.Equal(1L, count);
         Assert.Equal(1L, Scalar(workspace, """
-            SELECT count(*) FROM raw.Account
+            SELECT count(*) FROM raw.account
             WHERE Id = '001000000000001AAA' AND IsActive AND Employees = 42
               AND Big = 9000000000 AND Revenue = 1234567890123.45 AND Ratio = 0.5
               AND Founded = DATE '2026-12-17' AND Opens = TIME '08:30:15.25'
@@ -96,10 +96,10 @@ public sealed class WorkspaceTests : IDisposable
         var row = new object?[Columns.Length];
 
         await workspace.ReplaceTableAsync(
-            "raw", "Account", Columns, Rows(row), TestContext.Current.CancellationToken);
+            "raw", "account", Columns, Rows(row), TestContext.Current.CancellationToken);
 
         Assert.Equal(1L, Scalar(workspace,
-            "SELECT count(*) FROM raw.Account WHERE Id IS NULL AND CreatedDate IS NULL"));
+            "SELECT count(*) FROM raw.account WHERE Id IS NULL AND CreatedDate IS NULL"));
     }
 
     [Fact]
@@ -110,7 +110,7 @@ public sealed class WorkspaceTests : IDisposable
         await Replace(workspace, Rows(["a"], ["b"]));
         await Replace(workspace, Rows(["c"]));
 
-        Assert.Equal("c", Scalar(workspace, "SELECT string_agg(Id) FROM raw.Account"));
+        Assert.Equal("c", Scalar(workspace, "SELECT string_agg(Id) FROM raw.account"));
     }
 
     [Fact]
@@ -122,7 +122,7 @@ public sealed class WorkspaceTests : IDisposable
         await Assert.ThrowsAsync<IOException>(() => Replace(workspace, Failing()));
 
         Assert.Equal("a,b",
-            Scalar(workspace, "SELECT string_agg(Id ORDER BY Id) FROM raw.Account"));
+            Scalar(workspace, "SELECT string_agg(Id ORDER BY Id) FROM raw.account"));
     }
 
     [Fact]
@@ -136,42 +136,43 @@ public sealed class WorkspaceTests : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             workspace.ReplaceTableAsync(
-                "raw", "Account", [("Id", "VARCHAR")], Rows(["c"]), cancellation.Token));
+                "raw", "account", [("Id", "VARCHAR")], Rows(["c"]), cancellation.Token));
 
-        Assert.Equal(2L, Scalar(workspace, "SELECT count(*) FROM raw.Account"));
+        Assert.Equal(2L, Scalar(workspace, "SELECT count(*) FROM raw.account"));
     }
 
     [Fact]
     public void Columns_GivesTheColumnsInOrderWhateverTheCase()
     {
         using var workspace = Workspace.Open(directory.FullName);
-        Scalar(workspace, "CREATE TABLE load.Contact (LastName VARCHAR, _source_id VARCHAR)");
+        Scalar(workspace,
+            "CREATE TABLE load.contact_insert (LastName VARCHAR, _source_id VARCHAR)");
 
-        Assert.Equal(["LastName", "_source_id"], workspace.Columns("LOAD", "contact"));
+        Assert.Equal(["LastName", "_source_id"], workspace.Columns("LOAD", "Contact_Insert"));
     }
 
     [Fact]
     public void Columns_IsNullForAMissingTableOrAView()
     {
         using var workspace = Workspace.Open(directory.FullName);
-        Scalar(workspace, "CREATE VIEW load.Recent AS SELECT 1 AS Id");
+        Scalar(workspace, "CREATE VIEW load.recent AS SELECT 1 AS Id");
 
-        Assert.Null(workspace.Columns("load", "Contact"));
-        Assert.Null(workspace.Columns("load", "Recent"));
+        Assert.Null(workspace.Columns("load", "contact_insert"));
+        Assert.Null(workspace.Columns("load", "recent"));
     }
 
     [Fact]
     public void CountRows_CountsTheRows()
     {
         using var workspace = Workspace.Open(directory.FullName);
-        Scalar(workspace, "CREATE TABLE load.Contact AS SELECT range AS Id FROM range(3)");
+        Scalar(workspace, "CREATE TABLE load.contact_insert AS SELECT range AS Id FROM range(3)");
 
-        Assert.Equal(3L, workspace.CountRows("load", "Contact"));
+        Assert.Equal(3L, workspace.CountRows("load", "contact_insert"));
     }
 
     private static Task<long> Replace(Workspace workspace, IAsyncEnumerable<object?[]> rows) =>
         workspace.ReplaceTableAsync(
-            "raw", "Account", [("Id", "VARCHAR")], rows, TestContext.Current.CancellationToken);
+            "raw", "account", [("Id", "VARCHAR")], rows, TestContext.Current.CancellationToken);
 
     private static IAsyncEnumerable<object?[]> Rows(params object?[][] rows) =>
         rows.ToAsyncEnumerable();
@@ -189,7 +190,7 @@ public sealed class WorkspaceTests : IDisposable
         INSERT INTO meta.jobs
             (load_table, object, operation, org_alias, username, started_at, status)
         VALUES
-            ('load.Contact', 'Contact', 'insert', 'hub', 'me@example.com', now(), 'running')
+            ('load.contact_insert', 'Contact', 'insert', 'hub', 'me@example.com', now(), 'running')
         RETURNING job_id
         """);
 

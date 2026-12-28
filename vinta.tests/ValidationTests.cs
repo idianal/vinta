@@ -77,4 +77,22 @@ public sealed class ValidationTests
 
         Assert.Equal($"AccountHistory records cannot be {done}", problems[0]);
     }
+
+    [Theory]
+    [InlineData("load.contact_insert", "insert")]
+    [InlineData("load.Contact_INSERT", "insert")]
+    [InlineData("load.contact", "delete")]
+    [InlineData("load.contact_inserted", "delete")]
+    public void CheckName_AcceptsAMatchingOrNeutralName(string table, string operation)
+    {
+        Assert.Null(Validation.CheckName(table, operation));
+    }
+
+    [Fact]
+    public void CheckName_RefusesANameForAnotherOperation()
+    {
+        Assert.Equal(
+            "load.contact_update is named for update, but --op is delete.",
+            Validation.CheckName("load.contact_update", "delete"));
+    }
 }
