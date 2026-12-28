@@ -52,55 +52,39 @@ internal static class PushCommand
 
             var load = LoadTable.Find(workspace, result.GetValue(table)!);
             var info = await api.DescribeAsync(result.GetValue(sobject)!, cancellation);
-            var problems = Validation.Check(info, load.Columns, op);
+            var plan = Push.Plan(load, info, op);
 
-            if (problems.Count > 0)
-            {
-                var list = string.Concat(problems.Select(p => $"\n  - {p}"));
-                throw new VintaException($"{load.Name} cannot be pushed to {info.Name}:{list}");
-            }
+            var skipped = plan.Succeeded > 0
+                ? $"; {Push.Rows(plan.Succeeded)} succeeded before"
+                : "";
 
-            var sending = load.CountWithStatus(LoadTable.Sending);
-
-            if (op == "insert" && sending > 0)
-            {
-                throw new VintaException(
-                    $"{Rows(sending)} of {load.Name} are still sending from an interrupted " +
-                    "push, and Salesforce may have created their records. Check the target, " +
-                    "then mark each of these rows:\n" +
-                    "  - created:     _vinta_status = 'succeeded', _vinta_id = the record's Id\n" +
-                    "  - not created: _vinta_status = NULL, to send it again");
-            }
-
-            var toSend = load.CountToSend(op);
-            var succeeded = load.CountWithStatus(LoadTable.Succeeded);
-            var skipped = succeeded > 0 ? $"; {Rows(succeeded)} succeeded before" : "";
-
-            if (toSend == 0)
+            if (plan.ToSend == 0)
             {
                 Console.WriteLine($"Nothing to send from {load.Name}{skipped}");
                 return 0;
             }
 
-            var resent = op != "insert" && sending > 0
-                ? $", with {Rows(sending)} from an interrupted push"
+            var resent = op != "insert" && plan.Sending > 0
+                ? $", with {Push.Rows(plan.Sending)} from an interrupted push"
                 : "";
-            var plan = $"{Rows(toSend)} of {load.Name} to {op} in {info.Name}, {session}" +
-                $"{resent}{skipped}";
+            var summary = $"{Push.Rows(plan.ToSend)} of {load.Name} to {op} in {info.Name}, " +
+                $"{session}{resent}{skipped}";
 
             if (result.GetValue(dryRun))
             {
-                Console.WriteLine($"Ready: {plan}");
+                Console.WriteLine($"Ready: {summary}");
                 return 0;
             }
 
-            load.AddResultColumns();
-            Console.WriteLine($"Sending {plan}");
+            Console.WriteLine($"Sending {summary}");
 
-            var (saved, failed) = await Push.RunAsync(api, load, info, op, cancellation);
-            Console.WriteLine($"Done: {saved:N0} succeeded, {failed:N0} failed");
+            var (job, counts) =
+                await Push.RunAsync(api, workspace, load, info, op, session, cancellation);
 
-            if (failed > 0)
+            Console.WriteLine(
+                $"Done as job {job}: {counts.Succeeded:N0} succeeded, {counts.Failed:N0} failed");
+
+            if (counts.Failed > 0)
             {
                 Console.WriteLine($"See _vinta_error in {load.Name} for the reasons.");
                 return 2;
@@ -111,6 +95,4 @@ internal static class PushCommand
 
         return command;
     }
-
-    private static string Rows(long count) => $"{count:N0} {(count == 1 ? "row" : "rows")}";
 }

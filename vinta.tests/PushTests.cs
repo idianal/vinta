@@ -46,6 +46,76 @@ public sealed class PushTests : IDisposable
     }
 
     [Fact]
+    public void Plan_CountsWhatAFirstPushWouldSend()
+    {
+        var plan = Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert");
+
+        Assert.Equal(new PushPlan(ToSend: 450, Sending: 0, Succeeded: 0), plan);
+    }
+
+    [Fact]
+    public async Task Plan_CountsWhatARerunWouldSend()
+    {
+        await Run("insert", Salesforce());
+
+        var plan = Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert");
+
+        Assert.Equal(new PushPlan(ToSend: 1, Sending: 0, Succeeded: 449), plan);
+    }
+
+    [Fact]
+    public void Plan_RefusesInvalidColumns()
+    {
+        Execute("ALTER TABLE load.contact_insert ADD COLUMN CreatedDate TIMESTAMPTZ");
+
+        var error = Assert.Throws<VintaException>(
+            () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert"));
+
+        Assert.Equal(
+            "load.contact_insert cannot be pushed to Contact:\n" +
+                "  - CreatedDate is not a field of Contact",
+            error.Message);
+    }
+
+    [Fact]
+    public async Task Plan_RefusesAnInsertWithRowsStillSending()
+    {
+        await Run("insert", Salesforce());
+        Execute("UPDATE load.contact_insert SET _vinta_status = 'sending' WHERE _source_id < 3");
+
+        var error = Assert.Throws<VintaException>(
+            () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "insert"));
+
+        Assert.StartsWith("3 rows of load.contact_insert are still sending", error.Message);
+    }
+
+    [Fact]
+    public async Task Plan_RefusesATableHoldingResultsOfAnotherOperation()
+    {
+        await Run("insert", Salesforce());
+        Execute("ALTER TABLE load.contact_insert ADD COLUMN Id VARCHAR");
+
+        var error = Assert.Throws<VintaException>(
+            () => Push.Plan(LoadTable.Find(workspace, "load.contact_insert"), Contact, "delete"));
+
+        Assert.Equal(
+            $"load.contact_insert was pushed with insert before (job {LastJob().Id}). " +
+                "A table serves one operation: delete from a separate table, " +
+                "such as load.contact_delete.",
+            error.Message);
+    }
+
+    [Fact]
+    public async Task Run_AddsTheResultColumnsFirst()
+    {
+        Assert.False(LoadTable.Find(workspace, "load.contact_insert").HasResults);
+
+        await Run("insert", Salesforce());
+
+        Assert.True(LoadTable.Find(workspace, "load.contact_insert").HasResults);
+    }
+
+    [Fact]
     public async Task Insert_SendsEveryRowInRequestsOf200AndWritesEachResult()
     {
         var (succeeded, failed) = await Run("insert", Salesforce());
@@ -58,6 +128,17 @@ public sealed class PushTests : IDisposable
         Assert.Equal(
             "REQUIRED_FIELD_MISSING: Required fields: [LastName]",
             Scalar("SELECT _vinta_error FROM load.contact_insert WHERE _source_id = 7"));
+    }
+
+    [Fact]
+    public async Task Insert_RecordsTheJobOnEverySentRow()
+    {
+        await Run("insert", Salesforce());
+
+        var job = LastJob();
+        Assert.Equal(450L, Count($"_vinta_job_id = {job.Id}"));
+        Assert.Equal(
+            ("finished", 450L, 449L, 1L), (job.Status, job.Sent, job.Succeeded, job.Failed));
     }
 
     [Fact]
@@ -100,6 +181,9 @@ public sealed class PushTests : IDisposable
         var error = await Assert.ThrowsAsync<VintaException>(() => Run("insert", refusing));
 
         Assert.Contains("REQUEST_LIMIT_EXCEEDED", error.Message);
+        var job = LastJob();
+        Assert.Equal(
+            ("error", 200L, 0L, 200L), (job.Status, job.Sent, job.Succeeded, job.Failed));
         Assert.Equal(200L, Count(
             "_vinta_status = 'failed' AND _vinta_error LIKE '%REQUEST_LIMIT_EXCEEDED%'"));
         Assert.Equal(250L, Count("_vinta_status IS NULL"));
@@ -140,6 +224,25 @@ public sealed class PushTests : IDisposable
         Assert.Equal([200], requestSizes);
         Assert.Equal(200L, Count("_vinta_status IN ('succeeded', 'failed')"));
         Assert.Equal(0L, Count("_vinta_status = 'sending'"));
+        Assert.Equal(("stopped", 200L), (LastJob().Status, LastJob().Sent));
+    }
+
+    [Fact]
+    public async Task EarlierOperation_NamesTheJobOfAnotherOperation()
+    {
+        await Run("insert", Salesforce());
+        var load = LoadTable.Find(workspace, "load.contact_insert");
+
+        Assert.Null(load.EarlierOperation("insert"));
+        Assert.Equal((LastJob().Id, "insert"), load.EarlierOperation("delete"));
+    }
+
+    [Fact]
+    public void EarlierOperation_IgnoresATableNeverPushed()
+    {
+        var load = LoadTable.Find(workspace, "load.contact_insert");
+
+        Assert.Null(load.EarlierOperation("delete"));
     }
 
     [Fact]
@@ -158,24 +261,42 @@ public sealed class PushTests : IDisposable
         });
 
         var load = LoadTable.Find(workspace, "load.contact_delete");
-        load.AddResultColumns();
         using var api = new SalesforceApi(Session, deleting);
-        var result = await Push.RunAsync(api, load, Contact, "delete", default);
+        var stop = TestContext.Current.CancellationToken;
+        var (_, counts) = await Push.RunAsync(
+            api, workspace, load, Contact, "delete", Session, stop);
 
-        Assert.Equal((3L, 0L), result);
+        Assert.Equal((3L, 3L, 0L), (counts.Sent, counts.Succeeded, counts.Failed));
         Assert.Equal("?allOrNone=false&ids=0030,0031,0032", uri);
     }
 
-    private async Task<(long, long)> Run(
+    // Runs a push of load.contact_insert, as the command does, and gives its counts.
+    private async Task<(long Succeeded, long Failed)> Run(
         string operation,
         HttpMessageHandler handler,
         CancellationToken stop = default)
     {
         var load = LoadTable.Find(workspace, "load.contact_insert");
-        load.AddResultColumns();
         using var api = new SalesforceApi(Session, handler);
+        var (_, counts) = await Push.RunAsync(
+            api, workspace, load, Contact, operation, Session, stop);
 
-        return await Push.RunAsync(api, load, Contact, operation, stop);
+        return (counts.Succeeded, counts.Failed);
+    }
+
+    // The latest job, as meta.jobs records it.
+    private (long Id, string Status, long Sent, long Succeeded, long Failed) LastJob()
+    {
+        using var command = workspace.Connection.CreateCommand();
+        command.CommandText = """
+            SELECT job_id, status, rows_sent, rows_succeeded, rows_failed
+            FROM meta.jobs ORDER BY job_id DESC LIMIT 1
+            """;
+        using var reader = command.ExecuteReader();
+        reader.Read();
+
+        return (reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt64(3),
+            reader.GetInt64(4));
     }
 
     private DelegateHandler Salesforce(Action<string>? onBody = null) => new(Answer(onBody));

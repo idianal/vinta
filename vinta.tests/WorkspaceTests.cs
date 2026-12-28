@@ -142,6 +142,26 @@ public sealed class WorkspaceTests : IDisposable
     }
 
     [Fact]
+    public void Jobs_RecordStartAndFinish()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+
+        var job = workspace.StartJob("load.contact_insert", "Contact", "insert", "hub", "me");
+        Assert.Equal(
+            "running", Scalar(workspace, $"SELECT status FROM meta.jobs WHERE job_id = {job}"));
+
+        var counts = new PushCounts { Sent = 3, Succeeded = 2, Failed = 1 };
+        workspace.FinishJob(job, "finished", counts);
+
+        Assert.Equal(1L, Scalar(workspace, $"""
+            SELECT count(*) FROM meta.jobs
+            WHERE job_id = {job} AND status = 'finished' AND finished_at >= started_at
+              AND rows_sent = 3 AND rows_succeeded = 2 AND rows_failed = 1
+              AND load_table = 'load.contact_insert' AND org_alias = 'hub'
+            """));
+    }
+
+    [Fact]
     public void Columns_GivesTheColumnsInOrderWhateverTheCase()
     {
         using var workspace = Workspace.Open(directory.FullName);

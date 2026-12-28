@@ -116,14 +116,40 @@ internal sealed class LoadTable
         return rows;
     }
 
-    public void MarkSending(IEnumerable<long> rowIds)
+    public void MarkSending(IEnumerable<long> rowIds, long jobId)
     {
         using var command = workspace.Connection.CreateCommand();
         command.CommandText = $"""
-            UPDATE {QualifiedName} SET _vinta_status = '{Sending}'
+            UPDATE {QualifiedName} SET _vinta_status = '{Sending}', _vinta_job_id = {jobId}
             WHERE rowid IN ({string.Join(", ", rowIds)})
             """;
         command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// The latest job that left results of another operation in the table, if any: a table
+    /// serves one operation, because its results describe its last push.
+    /// </summary>
+    public (long JobId, string Operation)? EarlierOperation(string operation)
+    {
+        if (!Columns.Contains("_vinta_job_id", StringComparer.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        using var command = workspace.Connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT j.job_id, j.operation
+            FROM {QualifiedName} t JOIN meta.jobs j ON j.job_id = t._vinta_job_id
+            WHERE t._vinta_status IS NOT NULL AND j.operation <> ?
+            ORDER BY j.job_id DESC
+            LIMIT 1
+            """;
+        command.Parameters.Add(new DuckDBParameter(operation));
+
+        using var reader = command.ExecuteReader();
+
+        return reader.Read() ? (reader.GetInt64(0), reader.GetString(1)) : null;
     }
 
     /// <summary>Writes the results of one request in one transaction.</summary>
