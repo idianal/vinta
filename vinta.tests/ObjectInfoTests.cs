@@ -7,9 +7,16 @@ public sealed class ObjectInfoTests
         {
           "name": "Account",
           "queryable": true,
+          "createable": true,
+          "updateable": true,
+          "deletable": false,
           "fields": [
             { "name": "Id", "type": "id", "compoundFieldName": null },
-            { "name": "Name", "type": "string", "compoundFieldName": "Name" },
+            {
+              "name": "Name", "type": "string", "compoundFieldName": "Name",
+              "createable": true, "updateable": true, "nillable": false,
+              "defaultedOnCreate": false
+            },
             { "name": "BillingCity", "type": "string", "compoundFieldName": "BillingAddress" },
             { "name": "BillingAddress", "type": "address", "compoundFieldName": null },
             { "name": "Location__c", "type": "location", "compoundFieldName": null },
@@ -28,6 +35,20 @@ public sealed class ObjectInfoTests
         Assert.True(info.Queryable);
         Assert.Equal(7, info.Fields.Count);
         Assert.Equal(new FieldInfo("AnnualRevenue", "currency", 18, 2), info.Fields[6]);
+    }
+
+    [Fact]
+    public void Read_ReadsWhatCanBeWritten()
+    {
+        var info = ObjectInfo.Read(Account);
+        var name = info.Fields[1];
+
+        Assert.True(info.Createable);
+        Assert.True(info.Updateable);
+        Assert.False(info.Deletable);
+        Assert.True(name.Createable);
+        Assert.True(name.Updateable);
+        Assert.True(name.RequiredOnInsert);
     }
 
     [Fact]

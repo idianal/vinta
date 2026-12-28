@@ -6,7 +6,10 @@ namespace Vinta;
 internal sealed record ObjectInfo(
     string Name,
     bool Queryable,
-    IReadOnlyList<FieldInfo> Fields)
+    IReadOnlyList<FieldInfo> Fields,
+    bool Createable = false,
+    bool Updateable = false,
+    bool Deletable = false)
 {
     // Compound fields repeat their component fields, which are pulled instead.
     // Query results give base64 fields as links to the content, not the content.

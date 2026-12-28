@@ -37,20 +37,52 @@ internal static class PushCommand
             table, sobject, org, operation, dryRun,
         };
 
-        command.SetAction(result =>
+        command.SetAction(async (result, cancellation) =>
         {
-            var session = SalesforceCli.Connect(result.GetValue(org)!);
+            var tableName = result.GetValue(table)!;
+            var (schema, name) = SplitName(tableName);
+            var op = result.GetValue(operation)!;
+
+            var session = SalesforceCli.Connect(result.GetValue(org)!, cancellation);
             using var workspace = Workspace.Open(Directory.GetCurrentDirectory());
+            using var api = new SalesforceApi(session);
+
+            var columns = workspace.Columns(schema, name)
+                ?? throw new VintaException($"The workspace has no table {tableName}.");
+
+            var info = await api.DescribeAsync(result.GetValue(sobject)!, cancellation);
+            var problems = Validation.Check(info, columns, op);
+
+            if (problems.Count > 0)
+            {
+                var list = string.Concat(problems.Select(p => $"\n  - {p}"));
+                throw new VintaException($"{tableName} cannot be pushed to {info.Name}:{list}");
+            }
+
+            var rows = workspace.CountRows(schema, name);
+            var plan = $"{rows:N0} {(rows == 1 ? "row" : "rows")} of {tableName} " +
+                $"to {op} in {info.Name}, {session}";
+
+            if (result.GetValue(dryRun))
+            {
+                Console.WriteLine($"Ready: {plan}");
+                return 0;
+            }
 
             // Not implemented yet: report what would happen.
-            var verb = result.GetValue(dryRun) ? "Would validate" : "Would push";
-            var destination = $"{result.GetValue(sobject)} in {session}";
-            Console.WriteLine($"{verb} {result.GetValue(table)} to {destination}");
-            Console.WriteLine($"  operation: {result.GetValue(operation)}");
+            Console.WriteLine($"Would send {plan}");
 
             return 0;
         });
 
         return command;
+    }
+
+    // load.Contact is the table Contact in the schema load; a bare name is in main.
+    private static (string Schema, string Table) SplitName(string name)
+    {
+        var dot = name.IndexOf('.');
+
+        return dot < 0 ? ("main", name) : (name[..dot], name[(dot + 1)..]);
     }
 }

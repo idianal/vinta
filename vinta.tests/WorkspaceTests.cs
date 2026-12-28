@@ -141,6 +141,34 @@ public sealed class WorkspaceTests : IDisposable
         Assert.Equal(2L, Scalar(workspace, "SELECT count(*) FROM raw.Account"));
     }
 
+    [Fact]
+    public void Columns_GivesTheColumnsInOrderWhateverTheCase()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+        Scalar(workspace, "CREATE TABLE load.Contact (LastName VARCHAR, _source_id VARCHAR)");
+
+        Assert.Equal(["LastName", "_source_id"], workspace.Columns("LOAD", "contact"));
+    }
+
+    [Fact]
+    public void Columns_IsNullForAMissingTableOrAView()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+        Scalar(workspace, "CREATE VIEW load.Recent AS SELECT 1 AS Id");
+
+        Assert.Null(workspace.Columns("load", "Contact"));
+        Assert.Null(workspace.Columns("load", "Recent"));
+    }
+
+    [Fact]
+    public void CountRows_CountsTheRows()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+        Scalar(workspace, "CREATE TABLE load.Contact AS SELECT range AS Id FROM range(3)");
+
+        Assert.Equal(3L, workspace.CountRows("load", "Contact"));
+    }
+
     private static Task<long> Replace(Workspace workspace, IAsyncEnumerable<object?[]> rows) =>
         workspace.ReplaceTableAsync(
             "raw", "Account", [("Id", "VARCHAR")], rows, TestContext.Current.CancellationToken);

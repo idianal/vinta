@@ -4,8 +4,19 @@ using System.Text.Json.Nodes;
 namespace Vinta;
 
 /// <summary>What Salesforce's describe says about a field, and how it is stored.</summary>
-internal sealed record FieldInfo(string Name, string Type, int Precision = 0, int Scale = 0)
+internal sealed record FieldInfo(
+    string Name,
+    string Type,
+    int Precision = 0,
+    int Scale = 0,
+    bool Createable = false,
+    bool Updateable = false,
+    bool Nillable = true,
+    bool DefaultedOnCreate = false)
 {
+    /// <summary>Whether an insert must give the field a value.</summary>
+    public bool RequiredOnInsert => Createable && !Nillable && !DefaultedOnCreate;
+
     /// <summary>The DuckDB type of the field's column.</summary>
     public string ColumnType => Type switch
     {

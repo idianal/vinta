@@ -68,6 +68,40 @@ internal sealed class Workspace : IDisposable
         return new Workspace(connection);
     }
 
+    /// <summary>A table's column names in order, or null if there is no such table.</summary>
+    public List<string>? Columns(string schema, string table)
+    {
+        using var command = Connection.CreateCommand();
+        command.CommandText = """
+            SELECT c.column_name
+            FROM duckdb_columns() c
+            JOIN duckdb_tables() t ON t.table_oid = c.table_oid
+            WHERE t.database_name = current_database()
+              AND lower(t.schema_name) = lower(?) AND lower(t.table_name) = lower(?)
+            ORDER BY c.column_index
+            """;
+        command.Parameters.Add(new DuckDBParameter(schema));
+        command.Parameters.Add(new DuckDBParameter(table));
+
+        using var reader = command.ExecuteReader();
+        var columns = new List<string>();
+
+        while (reader.Read())
+        {
+            columns.Add(reader.GetString(0));
+        }
+
+        return columns.Count > 0 ? columns : null;
+    }
+
+    public long CountRows(string schema, string table)
+    {
+        using var command = Connection.CreateCommand();
+        command.CommandText = $"SELECT count(*) FROM {Quote(schema)}.{Quote(table)}";
+
+        return (long)command.ExecuteScalar()!;
+    }
+
     /// <summary>
     /// Replaces a table with the given rows in one transaction. If anything fails, including
     /// cancellation, the previous table stays as it was.

@@ -72,7 +72,8 @@ internal static class PullCommand
                     ShowProgress("");
                 }
 
-                Console.WriteLine($"Pulled {count:N0} {info.Name} records into raw.{info.Name}");
+                var records = count == 1 ? "record" : "records";
+                Console.WriteLine($"Pulled {count:N0} {info.Name} {records} into raw.{info.Name}");
             }
 
             return 0;
