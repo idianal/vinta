@@ -18,6 +18,7 @@ public sealed class FieldInfoTests
     [InlineData("double", 18, 15, "DECIMAL(18, 15)")]
     [InlineData("percent", 3, 0, "DECIMAL(3, 0)")]
     [InlineData("double", 0, 0, "DOUBLE")]
+    [InlineData("double", 30, 2, "DOUBLE")]
     [InlineData("date", 0, 0, "DATE")]
     [InlineData("datetime", 0, 0, "TIMESTAMPTZ")]
     [InlineData("time", 0, 0, "TIME")]

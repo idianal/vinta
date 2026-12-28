@@ -24,7 +24,7 @@ internal sealed record FieldInfo(
         "int" => "INTEGER",
         "long" => "BIGINT",
         "double" or "currency" or "percent" =>
-            Precision is > 0 and <= 38 ? $"DECIMAL({Precision}, {Scale})" : "DOUBLE",
+            Precision is > 0 and <= 18 ? $"DECIMAL({Precision}, {Scale})" : "DOUBLE",
         "date" => "DATE",
         "datetime" => "TIMESTAMPTZ",
         "time" => "TIME",

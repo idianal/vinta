@@ -208,37 +208,3 @@ internal sealed class Workspace : IDisposable
         return match.Success ? match.Groups[1].Value : "another program";
     }
 }
-
-/// <summary>
-/// A DECIMAL column that keeps every decimal its values have. Salesforce can store more
-/// decimals than a field's scale, and DuckDB's appender cuts off any that a column has no
-/// room for. So the column takes the rows as DECIMAL(38, 18), then narrows to the field's
-/// type, with a larger scale when a value needs one.
-/// </summary>
-internal sealed partial class DecimalColumn(int integerDigits, int scale)
-{
-    public const string Wide = "DECIMAL(38, 18)";
-
-    private const int WideScale = 18;
-
-    private int scale = scale;
-
-    public string Type => $"DECIMAL({integerDigits + scale}, {scale})";
-
-    public static DecimalColumn? From(string type) =>
-        Pattern().Match(type) is { Success: true } m
-            ? new DecimalColumn(
-                int.Parse(m.Groups[1].Value) - int.Parse(m.Groups[2].Value),
-                int.Parse(m.Groups[2].Value))
-            : null;
-
-    // Trailing zeros do not count: 1000.50 needs one decimal.
-    public void Fit(decimal value)
-    {
-        int needed = (value / 1.0000000000000000000000000000m).Scale;
-        scale = Math.Max(scale, Math.Min(needed, WideScale));
-    }
-
-    [GeneratedRegex(@"^DECIMAL\((\d+), ?(\d+)\)$")]
-    private static partial Regex Pattern();
-}

@@ -121,6 +121,42 @@ public sealed class WorkspaceTests : IDisposable
     }
 
     [Fact]
+    public async Task ReplaceTable_KeepsIntegerDigitsBeyondThePrecision()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+
+        await workspace.ReplaceTableAsync(
+            "raw",
+            "account",
+            [("Revenue", "DECIMAL(5, 2)")],
+            Rows([12345.6m], [-1.25m]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("DECIMAL(7,2)", ColumnType(workspace, "Revenue"));
+        Assert.Equal(
+            "12345.60,-1.25",
+            workspace.Scalar("SELECT string_agg(Revenue::VARCHAR, ',') FROM raw.account"));
+    }
+
+    [Fact]
+    public async Task ReplaceTable_CutsOffDecimalsBeyondTheEighteenth()
+    {
+        using var workspace = Workspace.Open(directory.FullName);
+
+        // Nineteen nines: cut off, not rounded up into a whole digit the column has no room for.
+        await workspace.ReplaceTableAsync(
+            "raw",
+            "account",
+            [("Ratio", "DECIMAL(18, 18)")],
+            Rows([0.9999999999999999999m]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("DECIMAL(18,18)", ColumnType(workspace, "Ratio"));
+        Assert.Equal(
+            1, workspace.CountRows("raw", "account", "Ratio = 0.999999999999999999"));
+    }
+
+    [Fact]
     public async Task ReplaceTable_KeepsTheTypeWhenTheValuesFit()
     {
         using var workspace = Workspace.Open(directory.FullName);
