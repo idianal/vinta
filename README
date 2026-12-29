@@ -2,26 +2,160 @@
 Al Idian <al.idian@acm.org>
 :description: Move Salesforce data through a local SQL workspace
 
+== Introduction
+
 `vinta` pulls Salesforce records into a local database and lets you change them with SQL.
 It can push them to a target org, writing the result of every row back to your table.
 It is meant for Salesforce developers doing data migrations and teams seeding sandboxes.
+
 The name vinta comes from a small colorful boat indigenous to Mindanao.
 
-== Scope
+== Principles
 
-`vinta` intentionally stays small, with only a few features that work well.
-Feature requests outside that scope are better served by a fork.
+These guide what `vinta` does, and what it leaves out.
 
-== Status
-
-Not yet usable.
-The design is being written.
+* *Small.* `vinta` does a few things and tries to do them well.
+  Anything beyond that is better served by a fork.
+* *Explicit.* You say which org, which object and which operation.
+  `vinta` does not guess from names or data.
+  When it cannot safely do what you asked, it stops and tells you why.
+* *Plain SQL.* You change data with SQL, in any client you like.
+  `vinta` adds no language of its own.
+* *Local.* Your data stays in one file on your machine.
+  `vinta` sends no telemetry and stores no credentials.
+* *Safe to run again.* Running a command again after a failure or an interruption does not repeat work that succeeded.
+  When `vinta` cannot know whether a row was saved, it says so and leaves the decision to you.
 
 == Requirements
 
-* Salesforce CLI 2.136 or later
-* .NET 10 SDK
-* Optional: DuckDB CLI
+* The Salesforce CLI (`sf`) 2.136 or later.
+* The .NET 10 SDK, to install `vinta`.
+* Optional: the DuckDB CLI or any SQL client that opens DuckDB files.
+
+== Installation
+
+[source,bash]
+----
+dotnet tool install --global vinta
+----
+
+To update later, run `dotnet tool update --global vinta`.
+
+== Usage
+
+`vinta` works in the current folder.
+It keeps everything in one file there, `vinta.duckdb`, created on first use.
+The file may hold sensitive data: keep it out of version control.
+
+=== Pull
+
+[source,bash]
+----
+vinta pull Account Contact --org dev
+vinta pull Contact --org dev --where "MailingCountry = 'Canada'"
+----
+
+`--org` is the alias of an org you've logged in to with the Salesforce CLI.
+
+Each object goes into its own table in the `raw` schema, named in lowercase: `raw.account`, `raw.contact`.
+A pull replaces the table.
+If a pull fails or is stopped with Ctrl-C, the previous table stays as it was.
+
+Columns are named after the fields.
+Address and geolocation fields are pulled as their parts, such as `MailingCity`.
+Binary fields, such as file bodies, are not pulled.
+
+=== Change
+
+Open `vinta.duckdb` in a SQL client and build a load table in the `load` schema:
+
+[source,sql]
+----
+CREATE TABLE load.contact AS
+SELECT Id AS _source_id, FirstName, LastName, Email
+FROM raw.contact
+WHERE MailingCountry = 'Canada';
+----
+
+Each column is a field to send.
+Columns that start with `_` are not sent, so `_source_id` can keep the original Id.
+An insert must not have an `Id` column.
+An update or delete needs one.
+A `NULL` clears the field in Salesforce.
+To leave a field unchanged, leave its column out.
+
+=== Push
+
+[source,bash]
+----
+vinta push load.contact --object Contact --org uat --op insert --dry-run
+vinta push load.contact --object Contact --org uat --op insert
+----
+
+`--op` is `insert`, `update` or `delete`.
+`--dry-run` checks the table and shows what would be sent, without sending anything.
+
+Rows are sent 200 at a time.
+`vinta` adds these columns to the table and fills them in as each row is sent:
+
+[cols="1,3"]
+|===
+|`_vinta_status` |`succeeded`, `failed`, or `sending` while a request is out
+|`_vinta_id` |The record's Id in the target org
+|`_vinta_error` |Salesforce's reason for a failure
+|`_vinta_job_id` |The push that sent the row, recorded in `meta.jobs`
+|===
+
+The reasons for failures are a query away:
+
+[source,sql]
+----
+SELECT _vinta_error, count(*) FROM load.contact
+WHERE _vinta_status = 'failed' GROUP BY 1;
+----
+
+Fix the failed rows with SQL and push again: only failed and unsent rows are sent.
+
+A table serves one operation, because its results describe its last push.
+Use a separate table for each, such as `load.contact_insert` and `load.contact_delete`.
+
+=== Related records
+
+`vinta` does not map relationships; you do it in SQL.
+Insert the parents first, then set each child's lookup from the parent's `_vinta_id`:
+
+[source,sql]
+----
+CREATE TABLE load.contact_insert AS
+SELECT c.Id AS _source_id, c.LastName, a._vinta_id AS AccountId
+FROM raw.contact c
+JOIN load.account_insert a ON a._source_id = c.AccountId;
+----
+
+=== Interruptions
+
+Ctrl-C lets the request in flight finish and records its results before `vinta` stops.
+
+If `vinta` is killed or loses its connection during a request, that request's rows stay `sending`, because Salesforce may have saved them.
+An update or delete sends them again on the next push.
+An insert refuses to, because that could create the records twice.
+Check the target org, then mark each of those rows: `succeeded` with its `_vinta_id` if the record exists, or `NULL` to send it again.
+
+=== Exit codes
+
+[cols="1,3"]
+|===
+|0 |Every row succeeded, or there was nothing to send
+|1 |An error stopped the command
+|2 |The push finished, but some rows failed
+|130 |Stopped with Ctrl-C
+|===
+
+== Limits
+
+* Pull and push use the REST API, one request at a time: up to about 250 rows a second on a push.
+  For very large objects, pull only what you need with `--where`.
+* Salesforce limits apply as usual: API calls per day, validation rules, triggers and sharing all run on each record.
 
 == Development
 
@@ -82,6 +216,17 @@ export SF_DISABLE_TELEMETRY=true
 EOF
 ----
 
+=== Building and testing
+
+[source,bash]
+----
+dotnet build
+dotnet test
+dotnet format whitespace --verify-no-changes
+----
+
+CI runs the same three commands on every push.
+
 === Logging in to an org from the container
 
 `sf org login web` needs a browser, which the container does not have.
@@ -117,8 +262,10 @@ Then, in a new shell, log in and open the printed URL in a browser on the host:
 
 [source,bash]
 ----
-sf-login --alias uat --instance-url https://test.salesforce.com
+sf-login --alias hub
 ----
+
+`sf-login` takes the same options as `sf org login web`; for a sandbox, add `--instance-url https://test.salesforce.com`.
 
 The Salesforce CLI keeps the login in the container.
 This is needed again only when the login expires.

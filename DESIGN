@@ -1,0 +1,295 @@
+= vinta-design
+Al Idian <al.idian@acm.org>
+:description: Design document for vinta
+
+== Overview
+
+This document explains how `vinta` works and why.
+What `vinta` does and how to use it are in the README.
+
+== Authentication
+
+`vinta` never logs in to Salesforce itself.
+Every command that talks to Salesforce requires `--org <alias>`, where the alias is one the Salesforce CLI knows.
+There is no default org, so a push never goes to an org by accident.
+
+. At the start of the command, `vinta` runs `sf org display --json --target-org <alias>` and reads `instanceUrl` and `username`.
+. It then runs `sf org auth show-access-token --json --target-org <alias>` and reads `accessToken`.
+. If that command's `warnings` say the token could not be refreshed, `vinta` stops and asks the user to log in again.
+  The command can report success with a stale token, so the exit code alone is not enough.
+  Its `warnings` always include a notice about exposing the token, so `vinta` looks for the refresh failure specifically ("Unable to refresh auth for org") rather than treating any warning as an error.
+. It keeps the token in memory for the rest of the command.
+. If Salesforce answers 401 during the command, the command stops and asks the user to run it again.
+  Access tokens last hours, so this is rare.
+
+Since Salesforce CLI 2.136 (May 2026), `sf org display` and other commands no longer show access tokens, and since 2.156 (October 2026) there is no way to turn that off.
+`sf org auth show-access-token` is the supported way to get one, so `vinta` requires Salesforce CLI 2.136 or later.
+
+The token is never written to the workspace or to any output.
+
+== Workspace
+
+DuckDB is an embedded database: it runs inside `vinta` through the DuckDB.NET library, so there is no server to install or run.
+It is free and open source (MIT license), fast at the bulk transforms migrations need, and stores everything in one file that is easy to copy or archive.
+
+[cols="1,3"]
+|===
+|Schema |Contents
+
+|`raw`
+|One table per pulled object, replaced on every pull.
+Never changed by `vinta` otherwise, and not meant to be changed by the user.
+
+|`load`
+|Tables the user creates to push.
+`vinta` adds its result columns to them.
+
+|`meta`
+|Information about the work: the job history (see below).
+Meant to be read with SQL.
+|===
+
+DuckDB names a database after its file, so the database in `vinta.duckdb` is called `vinta`.
+A schema with the same name would make names like `vinta.jobs` ambiguous, which is why vinta's own tables live in `meta`.
+
+DuckDB allows one writer at a time, so only one `vinta` command can run against a workspace at once.
+A second command fails with a clear message rather than waiting.
+
+=== Job history
+
+`meta.jobs` has one row per push that sends rows (not `--dry-run`, and not a push with nothing to send): job id, load table, object, operation, org alias, username, start and end time, status, and counts of rows sent, succeeded and failed.
+
+The status is `running` while the push runs, then `finished`, `stopped` (Ctrl-C) or `error`.
+A push that is killed, by `kill -9` or a crash, leaves its job `running`, with no counts: it never finished, and its rows tell what was sent.
+Each row a push sends records the job in `_vinta_job_id`.
+
+== vinta pull
+
+For each object:
+
+. Fetch describe metadata.
+  Every pull and push fetches it again and keeps it in memory only, so nothing goes stale between commands.
+. Build the field list: every field describe returns, except fields of type `address` and `location` (compound fields, whose component fields are already in the list) and `base64` (query results give a link to the content, not the content).
+  The rule goes by type: `Account.Name` names itself as its compound field and must stay.
+. Run the query with the REST Query API (`/query`).
+  Follow `nextRecordsUrl` until every page is read.
+. In one transaction, drop `raw.<object>`, create it again and write the rows.
+  A pull that fails or is stopped with Ctrl-C rolls back and leaves the previous copy in place.
+
+In a terminal, a progress line on standard error counts the records read every 1,000 records (`Pulling Account: 12,000 of 50,000`).
+It is cleared when the object is done; redirected output gets none.
+The total is Salesforce's `totalSize`, which can be an estimate.
+
+Tables are named in lowercase, as is usual in DuckDB.
+Columns keep Salesforce's spelling of field names, which matches its screens and documentation; DuckDB ignores case, so either spelling works in queries.
+Types come from describe metadata (see <<Type mapping>>).
+
+== vinta push
+
+`--object` is required: `vinta` never guesses the object from the table name.
+
+A load table's results describe its last push, so each table serves one operation.
+Its name does not matter: `vinta` takes the operation from `--op` alone, and any name works with any operation.
+`vinta` refuses to push a table whose rows hold results of another operation, naming the job that sent them.
+Results that no job in this workspace sent, such as those in a table copied from another workspace, are refused too, because vinta cannot tell what they mean.
+
+=== Steps
+
+. Fetch describe metadata and validate the table (see <<Validation>>).
+. Refuse a table whose results come from another operation, or from no job in this workspace.
+. For an insert, refuse if any row is still `sending` from an interrupted push (see <<Interrupted requests>>).
+. Count the rows to send: those with no `_vinta_status`, or with `_vinta_status = 'failed'`.
+  For update and delete, also rows still `sending`.
+  Rows that succeeded are never sent again.
+  `--dry-run` reports the counts and stops here, leaving the table as it is.
+. Add the result columns to the table if they are missing, and record the job in `meta.jobs` as `running`, so each row can name it.
+. Send the rows in groups of 200 with REST sObject Collections, one request at a time, with `allOrNone=false`.
+  Before each request, set its rows to `sending` and save that.
+. After each request, write the result of each of its rows back to the table, in one transaction.
+. Record how the job ended in `meta.jobs`.
+
+In a terminal, a progress line counts the rows sent after each request (`Pushing load.contact_insert: 400 of 1,200`), as for pull.
+
+Collections returns results in the order of the request, which is how each result is matched to its row.
+Each row is found again by DuckDB's `rowid`, which stays the same while `vinta` updates the result columns; the push holds the workspace lock, so nothing else can change the table meanwhile.
+
+Sending one request at a time is slower than sending several at once, about 250 rows a second on a scratch org, but `vinta` never causes lock errors against itself.
+
+=== Operations
+
+[cols="1,2,3"]
+|===
+|Operation |Endpoint |Required columns
+
+|`insert`
+|`POST /composite/sobjects`
+|Required fields of the object
+
+|`update`
+|`PATCH /composite/sobjects`
+|`Id`
+
+|`delete`
+|`DELETE /composite/sobjects?ids=...`
+|`Id`
+|===
+
+=== Validation
+
+Validation runs before every push, and on its own with `--dry-run`.
+It uses describe metadata and makes no write calls.
+It checks the table's columns, not its values:
+
+* the object does not allow the operation (describe's `createable`, `updateable`, `deletable`), such as an insert into `AccountHistory`;
+* columns that are not fields of the object;
+* fields that cannot be written for the operation (formula, auto-number, audit and other read-only fields);
+* an `Id` column on insert, with a hint to rename it `_source_id`;
+* required fields missing from the table on insert: fields that are `createable`, not `nillable` and not `defaultedOnCreate` (for Contact, `LastName`);
+* a missing `Id` column for update and delete.
+
+On update, `Id` names the record and is not checked as a field to write.
+A delete sends only the `Id`, so its other columns are not checked.
+Column names match fields without regard to case.
+Columns starting with `_` are not checked or sent: Salesforce field names cannot start with an underscore, so they can never clash with a real field.
+
+The table must be a table in the workspace, not a view, because `vinta` writes the results back into it.
+A name without a schema, such as `contact`, means `main.contact`.
+
+Values are not checked: Salesforce rejects bad values row by row, and the reason lands in `_vinta_error`.
+
+A push with any validation failure sends nothing.
+
+== Type mapping
+
+[cols="2,2"]
+|===
+|Salesforce type |Database type
+
+|`id`, `reference`
+|`VARCHAR`
+
+|`string`, `textarea`, `picklist`, `multipicklist`, `combobox`, `email`, `phone`, `url`, `encryptedstring`, `anyType`
+|`VARCHAR`
+
+|`boolean`
+|`BOOLEAN`
+
+|`int`
+|`INTEGER`
+
+|`long`
+|`BIGINT`
+
+|`double`, `currency`, `percent`
+|`DECIMAL(p, s)` from the field's precision and scale, widened when values have more digits; `DOUBLE` when describe gives no precision of 1 to 18
+
+|`date`
+|`DATE`
+
+|`datetime`
+|`TIMESTAMPTZ`, in UTC
+
+|`time`
+|`TIME`
+
+|`address`, `location`
+|Not pulled; their component fields are
+
+|`base64`
+|Not pulled
+
+|Any other type
+|`VARCHAR`
+|===
+
+Multi-select picklists keep the Salesforce format: values separated by semicolons.
+An `anyType` field, such as a history's old and new values, holds text, numbers or booleans; all of them are stored as text.
+Salesforce allows a precision of at most 18, so every `DECIMAL` fits, and `DECIMAL` keeps currency exact where `DOUBLE` would round it.
+
+A field's length and decimal places are enforced only in the Salesforce web interface: records saved through the API can hold more digits on either side of the point, such as 7.9 in a field with no decimals (https://help.salesforce.com/HTViewSolution?id=000336833[Salesforce Help 000336833]).
+Pull keeps every digit: it reads numbers as `DECIMAL(38, 18)`, then narrows each column to the field's type, widened where its values need it.
+So a column's type can change from one pull to the next; DuckDB computes across decimal types freely, so queries keep working.
+Decimals beyond the 18th are cut off.
+
+== Errors
+
+* A failed row is recorded on the row and the push continues.
+* A request Salesforce refuses as a whole (an expired session, a 5xx, the daily API limit) saved nothing: its rows are marked failed with the reason, and the command stops.
+* A request that gets no answer (a dropped connection, a timeout) may have been saved: its rows stay `sending` (see <<Interrupted requests>>), and the command stops.
+* There are no automatic retries: results already written are kept, so running the push again continues where it stopped.
+* Ctrl-C stops a push between requests: the request in flight finishes and its results are written first.
+  A second Ctrl-C ends `vinta` at once.
+
+The exit codes are in the README.
+Code `2` exists so that a script running a chain of pushes, such as accounts then contacts, can stop when a parent had failures.
+
+=== Interrupted requests
+
+If the connection drops or `vinta` is killed while a request is out, Salesforce may or may not have saved its records.
+The rows of that request stay `sending`, which is how `vinta` knows their outcome is unknown.
+
+For update and delete, the next push simply sends them again: repeating them is harmless.
+
+For insert, sending them again could create the records twice, so the next push stops and reports how many rows are `sending`.
+Only the user can find out what happened, by looking in the target org; the README describes how to mark the rows afterwards.
+`vinta` could search the target for the records itself, but it would have to guess which field identifies them, and it does not guess.
+
+A push has one request out at a time, so at most 200 rows are ever `sending`.
+`--dry-run` also reports `sending` rows.
+
+== Testing
+
+=== Unit tests
+
+Unit tests run against fake HTTP responses, captured Salesforce CLI output and real workspaces in temporary folders.
+They need neither the Salesforce CLI nor an org.
+
+=== Release check
+
+Before each release, make the checks below by hand, against a scratch org.
+
+A personal Developer Edition org serves as the Dev Hub.
+It is not used for the check itself: its data storage is 5 MB, a few thousand records at about 2 KB each.
+Scratch orgs have much more room and are thrown away afterwards.
+
+A Developer Edition Dev Hub allows 3 active scratch orgs and 6 new ones in any 24 hours, which is plenty for one check per release.
+
+Make the checks in this order:
+
+. Create a scratch org from the Dev Hub.
+. Generate 50,000 accounts with SQL in the workspace, and insert them with `vinta push`.
+. Pull them back with `vinta pull` and compare them with the load table, values as well as counts.
+. Stop the pull partway with Ctrl-C and check that the previous table is intact.
+. Generate 10,000 contacts linked to those accounts, with some rows that are meant to fail (a missing last name, a value too long for its field).
+. Add a misspelled column and a read-only field, run `vinta push --dry-run`, and check that it reports both.
+  Remove them.
+. Push, check that the bad rows are marked failed with the right errors, fix them with SQL, and push again.
+  Only the fixed rows should be sent.
+. Stop a push partway with Ctrl-C, run it again, and check that no record is created twice.
+. Kill an insert partway with `kill -9`, run it again, and check that it stops and reports the `sending` rows instead of sending them.
+. Update and delete some of the accounts from separate tables, with one bad value in the update, and stop the delete partway with Ctrl-C.
+  Check the results and the exit codes, and that pushing the update table with `--op delete` is refused.
+. Delete the scratch org.
+
+50,000 accounts take about 100 MB, which leaves room for the contacts within a scratch org's data storage.
+At 200 records per request, the inserts use about 300 API requests, well within a scratch org's daily allowance.
+
+== Distribution
+
+* Published to NuGet as a `dotnet tool` with the package Id `vinta`.
+  The command is `vinta`.
+* Published from GitHub Actions with NuGet's Trusted Publishing, so no API key is stored anywhere.
+  Pushing a tag such as `v0.1.0` runs the release workflow, which builds, tests, checks that the tag matches the project's version, and publishes the package.
+
+=== Versions
+
+`vinta` follows https://semver.org[Semantic Versioning].
+While the version starts with 0, anything may change between minor versions.
+
+* *0.y.0*, such as 0.2.0: new features, or changes to how `vinta` is used, including its options, result columns and workspace layout.
+* *0.y.z*, such as 0.1.1: fixes only.
+* *1.0.0*: once the commands, options, result columns and workspace layout have held steady through real use.
+  From then on, breaking changes need a new major version.
+* *Pre-release versions*, such as 0.2.0-beta.1, only when a version needs outside testing before it is final.
+
+Git tags are the version with a `v` in front: `v0.1.0`.
